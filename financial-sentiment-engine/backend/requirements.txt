@@ -9,7 +9,8 @@ langchain
 langchain-community
 beautifulsoup4
 lxml
-sqlalchemy
+sqlalchemy==2.1.10
+psycopg[binary]==3.3.10
 passlib[bcrypt]
 python-jose[cryptography]
 python-multipart
