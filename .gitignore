@@ -1,0 +1,10 @@
+# Secrets and keys (whole repo)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+service-account*.json
+gen-lang-client-*.json
+.DS_Store
