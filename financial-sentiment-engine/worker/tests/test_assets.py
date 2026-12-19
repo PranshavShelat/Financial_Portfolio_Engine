@@ -40,3 +40,22 @@ def test_tickers_are_normalised_and_deduplicated(ticker_tables):
     assert assets.count("AAPL") == 1
     assert assets.count("GLD") == 1  # GLD is also a default
     assert " aapl " not in assets and "Aapl" not in assets
+
+
+BAD_TICKERS = ["", "   ", "'; DROP TABLE users;--", "../../etc", "A" * 5000, "AAPL MSFT", "AAPL\nMSFT", "<script>"]
+
+
+def test_invalid_tickers_are_ignored(ticker_tables):
+    add_tickers(ticker_tables, "watchlists", BAD_TICKERS + ["aapl"])
+    add_tickers(ticker_tables, "portfolio_items", ["brk.b", "btc-usd", "^gspc", "es=f"])
+    assets = main.get_dynamic_assets()
+    assert sorted(assets[len(main.DEFAULT_ASSETS):]) == ["AAPL", "BRK.B", "BTC-USD", "ES=F", "^GSPC"]
+    assert all(main.is_valid_ticker(a) for a in assets)
+    assert all(len(a) <= 20 for a in assets)
+
+
+def test_ticker_pattern():
+    for good in ["AAPL", "^NSEI", "NQ=F", "BANKBEES.NS", "BRK-B", "A" * 20, "7203.T"]:
+        assert main.is_valid_ticker(good), good
+    for bad in BAD_TICKERS + ["aapl", "A" * 21, "AAPL\n", "AAPL;"]:
+        assert not main.is_valid_ticker(bad), bad

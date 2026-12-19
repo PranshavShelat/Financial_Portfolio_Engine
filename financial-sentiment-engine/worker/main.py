@@ -1,3 +1,4 @@
+import re
 import time
 import schedule
 import yfinance as yf
@@ -13,11 +14,23 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 DATABASE_URL = os.getenv("DATABASE_URL")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://host.docker.internal:11434")
 
+# Raise Yahoo errors instead of returning empty data, so a network failure is not mistaken for an unknown ticker.
+try:
+    yf.config.debug.hide_exceptions = False
+except AttributeError:
+    pass
+
 # Initialize Ollama client
 client = ollama.Client(host=OLLAMA_HOST)
 
 DEFAULT_ASSETS = ["^NSEI", "NQ=F", "BANKBEES.NS", "GLD"]
 NO_NEWS_TEXT = "No recent news found for this asset."
+
+# What a ticker may look like after normalising (letters, digits and . ^ = -, as in BRK.B, ^NSEI, NQ=F, BTC-USD).
+# Anything else (empty, SQL, paths, very long strings) is ignored instead of being sent to Yahoo and the model.
+VALID_TICKER = re.compile(r"[A-Z0-9.^=\-]{1,20}")
+YAHOO_TIMEOUT = 20  # seconds per Yahoo request
+TICKER_CHECK_TTL = 3600  # seconds a "does Yahoo know this ticker" answer is reused
 
 # Columns added after the first release. Run at startup so an existing database is upgraded in place.
 MIGRATION = """
@@ -64,8 +77,12 @@ def fetch_user_tickers(cur):
     cur.execute(" UNION ".join(f"SELECT ticker FROM {t}" for t in present) + ";")
     return [row[0] for row in cur.fetchall()]
 
+def is_valid_ticker(ticker):
+    return VALID_TICKER.fullmatch(ticker) is not None
+
 def get_dynamic_assets():
-    """The default assets plus every watchlist and portfolio ticker, normalised; defaults only if the lookup fails."""
+    """The default assets plus every valid watchlist and portfolio ticker, normalised and de-duplicated;
+    defaults only if the lookup fails."""
     assets = list(DEFAULT_ASSETS)
     try:
         conn = psycopg2.connect(DATABASE_URL)
@@ -78,10 +95,41 @@ def get_dynamic_assets():
     except Exception as e:
         logging.error(f"Error fetching dynamic assets: {e}")
         return assets
-    for ticker in sorted(normalise_ticker(t) for t in raw):
-        if ticker and ticker not in assets:
+    invalid = []
+    for ticker in sorted({normalise_ticker(t) for t in raw}):
+        if not is_valid_ticker(ticker):
+            invalid.append(ticker)
+        elif ticker not in assets:
             assets.append(ticker)
+    if invalid:
+        shown = ", ".join(repr(t[:24] + ("..." if len(t) > 24 else "")) for t in invalid[:5])
+        logging.warning(f"Ignoring {len(invalid)} invalid ticker(s): {shown}")
     return assets
+
+# Yahoo's errors for a symbol it has no data for (as opposed to a network or rate-limit failure).
+YAHOO_MISSING_ERRORS = tuple(
+    getattr(yf.exceptions, name) for name in ("YFPricesMissingError", "YFTickerMissingError", "YFTzMissingError")
+    if hasattr(yf.exceptions, name))
+
+_ticker_checks = {}  # ticker -> (known_to_yahoo, monotonic time of the check)
+
+def yahoo_knows(ticker, now=None):
+    """True if Yahoo has price history for the ticker, False if it does not, None if Yahoo could not be asked.
+    Answers are cached for TICKER_CHECK_TTL so an unknown ticker is not re-checked every cycle; failures are not cached."""
+    now = time.monotonic() if now is None else now
+    cached = _ticker_checks.get(ticker)
+    if cached is not None and now - cached[1] < TICKER_CHECK_TTL:
+        return cached[0]
+    try:
+        history = yf.Ticker(ticker).history(period="1mo", timeout=YAHOO_TIMEOUT)
+        known = history is not None and not history.empty
+    except YAHOO_MISSING_ERRORS:
+        known = False
+    except Exception as e:
+        logging.warning(f"Could not check {ticker} with Yahoo: {e}")
+        return None
+    _ticker_checks[ticker] = (known, now)
+    return known
 
 def parse_news_item(item):
     """Headline, publisher, link and publish time from a yfinance news item (new and old formats)."""
@@ -192,6 +240,9 @@ def job():
     logging.info("Starting scheduled scraping job...")
     assets = get_dynamic_assets()
     for asset in assets:
+        if yahoo_knows(asset) is False:
+            logging.info(f"Skipping {asset}: Yahoo has no price history for it (checked again within the hour).")
+            continue
         news = scrape_news(asset)
         if news is FETCH_FAILED:
             # Yahoo could not be reached: save nothing, so the asset keeps its last good row.
