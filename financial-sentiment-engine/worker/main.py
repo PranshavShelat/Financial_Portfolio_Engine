@@ -6,6 +6,7 @@ import os
 import json
 import logging
 import ollama
+from datetime import datetime, timezone
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
@@ -16,6 +17,36 @@ OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://host.docker.internal:11434")
 client = ollama.Client(host=OLLAMA_HOST)
 
 DEFAULT_ASSETS = ["^NSEI", "NQ=F", "BANKBEES.NS", "GLD"]
+NO_NEWS_TEXT = "No recent news found for this asset."
+
+# Columns added after the first release. Run at startup so an existing database is upgraded in place.
+MIGRATION = """
+CREATE TABLE IF NOT EXISTS sentiment_logs (
+    id SERIAL PRIMARY KEY,
+    asset_symbol VARCHAR(50) NOT NULL,
+    sentiment_score INTEGER NOT NULL,
+    sentiment_label VARCHAR(20) NOT NULL,
+    news_source TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS news_provider TEXT;
+ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS news_url TEXT;
+ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS news_published_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS graded_ok BOOLEAN;
+ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS no_news BOOLEAN DEFAULT FALSE;
+"""
+
+def migrate():
+    try:
+        conn = psycopg2.connect(DATABASE_URL)
+        cur = conn.cursor()
+        cur.execute(MIGRATION)
+        conn.commit()
+        cur.close()
+        conn.close()
+        logging.info("sentiment_logs schema is up to date.")
+    except Exception as e:
+        logging.error(f"Schema migration failed: {e}")
 
 def get_dynamic_assets():
     assets = set(DEFAULT_ASSETS)
@@ -32,24 +63,38 @@ def get_dynamic_assets():
         logging.error(f"Error fetching dynamic assets: {e}")
     return list(assets)
 
+def parse_news_item(item):
+    """Headline, publisher, link and publish time from a yfinance news item (new and old formats)."""
+    content = item.get('content') or {}
+    title = content.get('title') or item.get('title')
+    provider = (content.get('provider') or {}).get('displayName') or item.get('publisher')
+    url = ((content.get('clickThroughUrl') or {}).get('url')
+           or (content.get('canonicalUrl') or {}).get('url')
+           or item.get('link'))
+    published = content.get('pubDate') or content.get('displayTime')
+    if not published and item.get('providerPublishTime'):
+        published = datetime.fromtimestamp(item['providerPublishTime'], tz=timezone.utc).isoformat()
+    return {"title": title, "provider": provider, "url": url, "published_at": published}
+
+FETCH_FAILED = object()
+
 def scrape_news(ticker):
-    """Fetch real news using yfinance."""
+    """Latest headline for the ticker; None when Yahoo has no headline; FETCH_FAILED when the fetch failed."""
     logging.info(f"Scraping news for {ticker}...")
     try:
         stock = yf.Ticker(ticker)
-        news = stock.news
-        if news and len(news) > 0:
-            item = news[0]
-            content = item.get('content') or {}
-            title = content.get('title') or item.get('title')
-            if title:
-                return title
+        for item in stock.news or []:
+            parsed = parse_news_item(item)
+            if parsed["title"]:
+                return parsed
     except Exception as e:
         logging.error(f"yfinance error for {ticker}: {e}")
-    return "No recent news found for this asset."
+        return FETCH_FAILED
+    return None
 
 def analyze_sentiment(asset, news_text):
-    """Ask Llama 3 to analyze the sentiment of the news text."""
+    """Ask Llama 3 to grade the headline. Returns (grade, graded_ok); graded_ok is False when the model
+    was unreachable or gave no usable answer, and the grade is then a neutral/50 placeholder."""
     logging.info(f"Analyzing sentiment for {asset} using Llama 3...")
     
     prompt = f"""
@@ -77,25 +122,37 @@ def analyze_sentiment(asset, news_text):
         if result_text.startswith("```"):
             result_text = result_text[3:-3]
             
-        return json.loads(result_text)
+        grade = json.loads(result_text)
+        label = str(grade.get("sentiment_label", "")).strip().lower()
+        score = int(grade.get("sentiment_score"))
+        if label not in ("bullish", "bearish", "neutral"):
+            raise ValueError(f"unexpected label {label!r}")
+        return {"sentiment_label": label, "sentiment_score": max(1, min(100, score))}, True
     except Exception as e:
-        logging.error(f"Error parsing Llama 3 response: {e}")
-        return {"sentiment_label": "neutral", "sentiment_score": 50}
+        logging.error(f"Llama 3 grading failed for {asset}: {e}")
+        return {"sentiment_label": "neutral", "sentiment_score": 50}, False
 
-def save_to_db(asset, sentiment_data, news_source):
+def save_to_db(asset, sentiment_data, news_source, news=None, graded_ok=None, no_news=False):
     """Save the result to PostgreSQL."""
+    news = news or {}
     try:
         conn = psycopg2.connect(DATABASE_URL)
         cur = conn.cursor()
         
         cur.execute("""
-            INSERT INTO sentiment_logs (asset_symbol, sentiment_score, sentiment_label, news_source)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO sentiment_logs (asset_symbol, sentiment_score, sentiment_label, news_source,
+                                        news_provider, news_url, news_published_at, graded_ok, no_news)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """, (
             asset, 
             sentiment_data.get('sentiment_score', 50), 
             sentiment_data.get('sentiment_label', 'neutral'), 
-            news_source
+            news_source,
+            news.get('provider'),
+            news.get('url'),
+            news.get('published_at'),
+            graded_ok,
+            no_news,
         ))
         
         # Automatically delete logs older than 10 minutes to prevent database bloat
@@ -115,15 +172,23 @@ def job():
     logging.info("Starting scheduled scraping job...")
     assets = get_dynamic_assets()
     for asset in assets:
-        news_text = scrape_news(asset)
-        sentiment = analyze_sentiment(asset, news_text)
-        save_to_db(asset, sentiment, news_text)
+        news = scrape_news(asset)
+        if news is FETCH_FAILED:
+            # Yahoo could not be reached: save nothing, so the asset keeps its last good row.
+            logging.warning(f"Skipping {asset}: news fetch failed.")
+        elif news is None:
+            # Nothing to grade: record that there was no headline instead of grading placeholder text.
+            save_to_db(asset, {"sentiment_label": "neutral", "sentiment_score": 50}, NO_NEWS_TEXT, no_news=True)
+        else:
+            sentiment, graded_ok = analyze_sentiment(asset, news["title"])
+            save_to_db(asset, sentiment, news["title"], news=news, graded_ok=graded_ok)
         time.sleep(1) # Be polite between scrapes
     logging.info("Job complete. Waiting for next cycle.")
 
 # Run once immediately, then schedule
 if __name__ == "__main__":
     logging.info(f"Worker started. Connecting to Llama 3 at {OLLAMA_HOST}...")
+    migrate()
     job()
     
     # Schedule every 5 minutes

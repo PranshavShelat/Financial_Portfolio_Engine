@@ -8,6 +8,8 @@ import ollama
 import json
 import re
 import math
+import urllib.request
+from datetime import datetime, timezone
 from curl_cffi import requests
 from pydantic import BaseModel
 from langchain_community.document_loaders import WebBaseLoader
@@ -39,6 +41,60 @@ try:
     llama_client = ollama.Client(host=OLLAMA_HOST)
 except Exception as e:
     print(f"Could not init Ollama client: {e}")
+
+# Columns added to sentiment_logs after the first release (the worker runs the same statements). Idempotent and
+# additive, so an existing database is upgraded in place and keeps its rows.
+SENTIMENT_MIGRATION = """
+CREATE TABLE IF NOT EXISTS sentiment_logs (
+    id SERIAL PRIMARY KEY,
+    asset_symbol VARCHAR(50) NOT NULL,
+    sentiment_score INTEGER NOT NULL,
+    sentiment_label VARCHAR(20) NOT NULL,
+    news_source TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS news_provider TEXT;
+ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS news_url TEXT;
+ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS news_published_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS graded_ok BOOLEAN;
+ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS no_news BOOLEAN DEFAULT FALSE;
+"""
+NO_NEWS_TEXTS = ("No recent news found for this asset.",)  # what the worker stores when there is no headline
+
+def migrate_sentiment_logs():
+    try:
+        conn = psycopg2.connect(DATABASE_URL)
+        cur = conn.cursor()
+        cur.execute(SENTIMENT_MIGRATION)
+        conn.commit()
+        cur.close()
+        conn.close()
+    except Exception as e:
+        print(f"sentiment_logs migration failed: {e}")
+
+if DATABASE_URL:
+    migrate_sentiment_logs()
+
+def ollama_status() -> str:
+    """'connected' if the Ollama server answers within 1.5 s, otherwise 'unreachable'."""
+    try:
+        with urllib.request.urlopen(f"{OLLAMA_HOST.rstrip('/')}/api/tags", timeout=1.5) as r:
+            return "connected" if r.status == 200 else "unreachable"
+    except Exception:
+        return "unreachable"
+
+def parse_news_item(item: dict) -> dict:
+    """Headline, publisher, link and publish time from a yfinance news item (new and old formats)."""
+    content = item.get('content') or {}
+    title = content.get('title') or item.get('title')
+    provider = (content.get('provider') or {}).get('displayName') or item.get('publisher')
+    url = ((content.get('clickThroughUrl') or {}).get('url')
+           or (content.get('canonicalUrl') or {}).get('url')
+           or item.get('link'))
+    published = content.get('pubDate') or content.get('displayTime')
+    if not published and item.get('providerPublishTime'):
+        published = datetime.fromtimestamp(item['providerPublishTime'], tz=timezone.utc).isoformat()
+    return {"title": title, "provider": provider, "url": url or "", "published_at": published}
 
 redis_client = None
 if REDIS_URL:
@@ -103,7 +159,7 @@ def get_cached_stock_data(ticker: str):
 
 @app.get("/health")
 def health_check():
-    health_status = {"status": "ok", "db": "disconnected", "redis": "disconnected"}
+    health_status = {"status": "ok", "db": "disconnected", "redis": "disconnected", "ollama": ollama_status()}
     
     try:
         if DATABASE_URL:
@@ -130,7 +186,8 @@ def get_latest_sentiments():
         
         cur.execute("""
             SELECT DISTINCT ON (asset_symbol) 
-                asset_symbol, sentiment_score, sentiment_label, news_source, created_at
+                asset_symbol, sentiment_score, sentiment_label, news_source, created_at,
+                news_provider, news_url, news_published_at, graded_ok, no_news
             FROM sentiment_logs
             ORDER BY asset_symbol, created_at DESC;
         """)
@@ -145,8 +202,15 @@ def get_latest_sentiments():
                 "asset_symbol": row[0],
                 "sentiment_score": row[1],
                 "sentiment_label": row[2],
-                "news_source": row[3],
-                "created_at": row[4]
+                "news_source": row[3],          # the graded headline text
+                "created_at": row[4],           # when it was graded
+                "news_provider": row[5],        # publisher, null for rows saved before this field existed
+                "news_url": row[6],
+                "news_published_at": row[7],
+                # true: graded by Llama 3; false: the model was unavailable and neutral/50 is a placeholder;
+                # null: not graded (no headline) or saved before this field existed
+                "graded_ok": row[8],
+                "no_news": bool(row[9]) or (row[3] in NO_NEWS_TEXTS),
             })
             
         return result
@@ -495,20 +559,22 @@ def search_ticker_sentiments(ticker: str):
         stock = yf.Ticker(ticker)
         
         # Fetch the top 6 news headlines
-        news = stock.news
         headlines_data = []
-        if news:
-            for item in news[:6]:
-                content = item.get('content') or {}
-                title = content.get('title') or item.get('title')
-                click_url = content.get('clickThroughUrl') or {}
-                url = click_url.get('url') or item.get('link')
-                if title:
-                    headlines_data.append({"title": title, "url": url or ""})
-                    
+        for item in (stock.news or [])[:6]:
+            parsed = parse_news_item(item)
+            if parsed["title"]:
+                headlines_data.append(parsed)
+
         if not headlines_data:
-            headlines_data.append({"title": f"No recent news for {ticker}.", "url": ""})
-            
+            # Nothing to grade: return one flagged placeholder (same shape as before) without asking the model.
+            return {
+                "sentiments": [{"headline": f"No recent news for {ticker}.", "sentiment_label": "neutral",
+                                "sentiment_score": 50, "url": "", "provider": None, "published_at": None,
+                                "graded": False, "no_news": True}],
+                "model_available": ollama_status() == "connected",
+                "no_news": True,
+            }
+
         headlines = [h['title'] for h in headlines_data]
             
         news_json = json.dumps(headlines)
@@ -525,24 +591,43 @@ def search_ticker_sentiments(ticker: str):
         ]
         """
         
+        model_available = True
+        grades = []
         try:
             response = llama_client.chat(model='llama3', messages=[{'role': 'user', 'content': prompt}])
-            result_text = response['message']['content'].strip()
-            
-            match = re.search(r'\[.*\]', result_text, re.DOTALL)
-            if match:
-                sentiments = json.loads(match.group(0))
-                for i, sentiment in enumerate(sentiments):
-                    if i < len(headlines_data):
-                        sentiment['url'] = headlines_data[i]['url']
-            else:
-                raise ValueError("No JSON array found")
-                
         except Exception as e:
-            print(f"Llama 3 Error: {e}")
-            sentiments = [{"headline": h['title'], "sentiment_label": "neutral", "sentiment_score": 50, "url": h['url']} for h in headlines_data]
-            
-        return {"sentiments": sentiments}
+            print(f"Llama 3 unavailable: {e}")
+            model_available = False
+        else:
+            try:
+                match = re.search(r'\[.*\]', response['message']['content'].strip(), re.DOTALL)
+                if not match:
+                    raise ValueError("No JSON array found")
+                grades = json.loads(match.group(0))
+            except Exception as e:
+                print(f"Llama 3 answer could not be parsed: {e}")
+
+        sentiments = []
+        for i, h in enumerate(headlines_data):
+            g = grades[i] if i < len(grades) and isinstance(grades[i], dict) else {}
+            label = str(g.get("sentiment_label", "")).strip().lower()
+            try:
+                score = max(1, min(100, int(g.get("sentiment_score"))))
+            except (TypeError, ValueError):
+                score = None
+            graded = label in ("bullish", "bearish", "neutral") and score is not None
+            sentiments.append({
+                "headline": h["title"],
+                "sentiment_label": label if graded else "neutral",
+                "sentiment_score": score if graded else 50,
+                "url": h["url"],
+                "provider": h["provider"],
+                "published_at": h["published_at"],
+                "graded": graded,      # false: placeholder neutral/50, not a real grade
+                "no_news": False,
+            })
+
+        return {"sentiments": sentiments, "model_available": model_available, "no_news": False}
     except Exception as e:
         print(f"Error fetching sentiment for {ticker}: {e}")
         raise HTTPException(status_code=404, detail="Failed to fetch sentiment.")
