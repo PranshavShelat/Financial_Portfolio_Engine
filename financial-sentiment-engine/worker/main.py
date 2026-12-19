@@ -48,20 +48,40 @@ def migrate():
     except Exception as e:
         logging.error(f"Schema migration failed: {e}")
 
+# Tables whose tickers get graded: everything on a watchlist or held in a portfolio.
+TICKER_TABLES = ("watchlists", "portfolio_items")
+
+def normalise_ticker(raw):
+    """Ticker as stored by the API: trimmed and upper-case."""
+    return str(raw).strip().upper() if raw is not None else ""
+
+def fetch_user_tickers(cur):
+    """Tickers from the watchlist and portfolio tables that exist (a fresh database may have neither yet)."""
+    cur.execute("SELECT " + ", ".join(f"to_regclass('{t}') IS NOT NULL" for t in TICKER_TABLES) + ";")
+    present = [t for t, ok in zip(TICKER_TABLES, cur.fetchone()) if ok]
+    if not present:
+        return []
+    cur.execute(" UNION ".join(f"SELECT ticker FROM {t}" for t in present) + ";")
+    return [row[0] for row in cur.fetchall()]
+
 def get_dynamic_assets():
-    assets = set(DEFAULT_ASSETS)
+    """The default assets plus every watchlist and portfolio ticker, normalised; defaults only if the lookup fails."""
+    assets = list(DEFAULT_ASSETS)
     try:
         conn = psycopg2.connect(DATABASE_URL)
-        cur = conn.cursor()
-        cur.execute("SELECT DISTINCT ticker FROM watchlists;")
-        rows = cur.fetchall()
-        for row in rows:
-            assets.add(row[0])
-        cur.close()
-        conn.close()
+        try:
+            cur = conn.cursor()
+            raw = fetch_user_tickers(cur)
+            cur.close()
+        finally:
+            conn.close()
     except Exception as e:
         logging.error(f"Error fetching dynamic assets: {e}")
-    return list(assets)
+        return assets
+    for ticker in sorted(normalise_ticker(t) for t in raw):
+        if ticker and ticker not in assets:
+            assets.append(ticker)
+    return assets
 
 def parse_news_item(item):
     """Headline, publisher, link and publish time from a yfinance news item (new and old formats)."""
