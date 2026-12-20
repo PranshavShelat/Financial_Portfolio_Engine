@@ -635,51 +635,69 @@ def search_ticker_sentiments(ticker: str):
 # --- RAG Endpoints ---
 
 from fastapi import File, UploadFile
-from . import rag
-
-@app.post("/api/rag/ingest/manual")
-async def rag_ingest_manual(file: UploadFile = File(...), ticker: str = None):
-    try:
-        result = await rag.ingest_pdf(file, ticker)
-        return result
-    except Exception as e:
-        print(f"Error ingesting PDF: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
-@app.get("/api/rag/ingest/auto/us/{ticker}")
-async def rag_ingest_auto_us(ticker: str):
-    generator = await rag.auto_ingest_us_stream(ticker)
-    
+try:
+    from . import rag
+except Exception as e:  # a broken document stack disables the document routes only
+    print(f"Document Q&A disabled: {type(e).__name__}: {e}")
+    rag = None
+
+RAG_DOWN = "Document Q&A isn't available on this server right now."
+
+async def rag_ready():
+    """503 unless the document stack (embedding model, vector store) is loaded; it loads on first use."""
+    if rag is None:
+        raise HTTPException(status_code=503, detail=RAG_DOWN)
+    try:
+        await run_in_threadpool(rag.ensure_ready)
+    except rag.RagError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+
+@app.post("/api/rag/ingest/manual")
+async def rag_ingest_manual(file: UploadFile = File(...), ticker: str = None,
+                            current_user: models.User = Depends(auth.get_current_user)):
+    await rag_ready()
+    try:
+        return await rag.ingest_pdf(file, ticker)
+    except rag.RagError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    except Exception as e:
+        print(f"Error ingesting PDF: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=500, detail="The PDF couldn't be added. Try again later.")
+
+def sse(generator):
     async def sse_format():
         async for chunk in generator():
             data_str = chunk.get("data", "")
             yield f"data: {data_str}\n\n"
-            
     return StreamingResponse(sse_format(), media_type="text/event-stream")
 
+@app.get("/api/rag/ingest/auto/us/{ticker}")
+async def rag_ingest_auto_us(ticker: str, current_user: models.User = Depends(auth.get_current_user)):
+    await rag_ready()
+    return sse(await rag.auto_ingest_us_stream(ticker))
+
 @app.get("/api/rag/ingest/auto/india/{ticker}")
-async def rag_ingest_auto_india(ticker: str):
-    generator = await rag.auto_ingest_india_stream(ticker)
-    
-    async def sse_format():
-        async for chunk in generator():
-            data_str = chunk.get("data", "")
-            yield f"data: {data_str}\n\n"
-            
-    return StreamingResponse(sse_format(), media_type="text/event-stream")
+async def rag_ingest_auto_india(ticker: str, current_user: models.User = Depends(auth.get_current_user)):
+    await rag_ready()
+    return sse(await rag.auto_ingest_india_stream(ticker))
 
 class RAGQuery(BaseModel):
     query: str
     ticker: str = None
 
 @app.post("/api/rag/query")
-def rag_query(payload: RAGQuery):
+def rag_query(payload: RAGQuery, current_user: models.User = Depends(auth.get_current_user)):
+    if rag is None:
+        raise HTTPException(status_code=503, detail=RAG_DOWN)
+    if not payload.query.strip():
+        raise HTTPException(status_code=400, detail="Ask a question first.")
     try:
-        result = rag.query_documents(payload.query, payload.ticker)
-        return result
+        return rag.query_documents(payload.query, payload.ticker)
+    except rag.RagError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
     except Exception as e:
-        print(f"Error querying RAG: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
+        print(f"Error querying RAG: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=502, detail="The document service couldn't answer. Try again in a moment.")

@@ -1,11 +1,13 @@
 "use client";
 // Document Q&A (RAG): add filings or a PDF to the vector store, then ask questions answered by Gemini with the
-// passages it used. POST /api/rag/query; ingestion in useIngest.ts.
+// passages it used. POST /api/rag/query; ingestion in useIngest.ts. Every document route needs a signed-in user.
 import { useId, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AlertTriangle, CheckCircle2, FileUp, Library, Search } from "lucide-react";
-import { Button, Input, LoadingText, Skeleton } from "@/components/ui";
+import { AlertTriangle, CheckCircle2, FileUp, Library, LogIn, Search } from "lucide-react";
+import { Button, ButtonLink, Input, LoadingText, Skeleton } from "@/components/ui";
+import { stockHref } from "@/components/shell";
 import { api, ApiError } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import type { RagAnswer } from "@/lib/types";
 import { INGEST_STEPS, ingestSource, useAutoIngest, useUpload, type IngestState } from "./useIngest";
 import { Tile } from "./Tile";
@@ -20,6 +22,7 @@ type Ask =
   | { phase: "error"; question: string; message: string; detail?: string };
 
 export function DocumentsTile({ symbol, className }: { symbol: string; className?: string }) {
+  const { status } = useAuth();
   const auto = useAutoIngest(symbol);
   const upload = useUpload(symbol);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -30,6 +33,22 @@ export function DocumentsTile({ symbol, className }: { symbol: string; className
   const inputId = useId();
   const source = ingestSource(symbol);
 
+  if (status !== "signed-in") {
+    return (
+      <Tile title="Ask the documents" note="Answers from Gemini, using filings and PDFs added to the document store" className={className}>
+        <div className="flex flex-col items-start gap-3 rounded-md border border-dashed border-border p-4 text-sm">
+          <div>
+            <p className="font-medium text-text">Sign in to use document Q&amp;A</p>
+            <p className="mt-0.5 text-muted">Importing filings, uploading PDFs and asking questions need an account.</p>
+          </div>
+          <ButtonLink size="sm" variant="secondary" href={`/login?next=${encodeURIComponent(stockHref(symbol))}`} aria-disabled={status === "loading" || undefined}>
+            <LogIn className="size-4" aria-hidden />Sign in
+          </ButtonLink>
+        </div>
+      </Tile>
+    );
+  }
+
   const run = async (q: string) => {
     const question = q.trim();
     if (!question || ask.phase === "asking") return;
@@ -39,10 +58,12 @@ export function DocumentsTile({ symbol, className }: { symbol: string; className
       setAsk({ phase: "answered", question, answer: { answer: answer?.answer ?? "", citations: Array.isArray(answer?.citations) ? answer.citations : [] } });
     } catch (e) {
       const http = e instanceof ApiError && e.kind === "http";
+      // 503 carries a message meant for people (e.g. the Gemini key is missing); other errors keep a generic line.
+      const plain = http && (e as ApiError).status === 503;
       setAsk({
         phase: "error", question,
-        message: http ? "The document service couldn't answer. The Gemini key may be missing on the server." : e instanceof ApiError ? e.message : "Something went wrong.",
-        detail: http ? (e as ApiError).message : undefined,
+        message: plain ? (e as ApiError).message : http ? "The document service couldn't answer. Try again in a moment." : e instanceof ApiError ? e.message : "Something went wrong.",
+        detail: http && !plain ? (e as ApiError).message : undefined,
       });
     }
   };

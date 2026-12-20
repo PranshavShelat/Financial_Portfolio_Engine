@@ -28,8 +28,10 @@ export const isAbort = (e: unknown) => e instanceof ApiError && e.kind === "abor
 let onUnauthorized: (() => void) | null = null;
 /** Called once by the auth provider: what to do when the API answers 401 to a signed-in request. */
 export function setUnauthorizedHandler(fn: (() => void) | null) { onUnauthorized = fn; }
+/** For requests made outside `request` (the import stream): a 401 signs the user out the same way. */
+export function notifyUnauthorized() { onUnauthorized?.(); }
 
-function readToken() {
+export function readToken() {
   try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
 }
 
@@ -111,14 +113,14 @@ export const api = {
     request<{ message: string }>(`/api/portfolio/${id}/sell`, { method: "POST", json: { shares }, auth: true }),
   deletePosition: (id: number) => request<{ message: string }>(`/api/portfolio/${id}`, { method: "DELETE", auth: true }),
 
-  // Document Q&A (RAG)
+  // Document Q&A (RAG): every route needs a signed-in user
   ragIngestFile: (file: File, ticker: string) => {
     const fd = new FormData();
     fd.append("file", file);
-    return request<{ status: string; message: string; chunks: number }>(`/api/rag/ingest/manual?ticker=${enc(ticker)}`, { method: "POST", form: fd });
+    return request<{ status: string; message: string; chunks: number }>(`/api/rag/ingest/manual?ticker=${enc(ticker)}`, { method: "POST", form: fd, auth: true });
   },
-  /** Server-sent events URL for automatic filing ingestion (open with EventSource). */
+  /** Server-sent events URL for automatic filing ingestion (needs the Authorization header, so read it with fetch). */
   ragAutoIngestUrl: (ticker: string) =>
     `${API_BASE}/api/rag/ingest/auto/${/\.(NS|BO)$/i.test(ticker) ? "india" : "us"}/${enc(ticker)}`,
-  ragQuery: (query: string, ticker?: string) => request<RagAnswer>("/api/rag/query", { method: "POST", json: { query, ticker } }),
+  ragQuery: (query: string, ticker?: string) => request<RagAnswer>("/api/rag/query", { method: "POST", json: { query, ticker }, auth: true }),
 };

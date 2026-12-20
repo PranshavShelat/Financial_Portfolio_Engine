@@ -2,8 +2,9 @@
 // Adding documents to the Q&A store:
 //   auto   GET  /api/rag/ingest/auto/{us|india}/{t}  server-sent events {step: 1–5, message}; step −1 is an error
 //   manual POST /api/rag/ingest/manual?ticker={t}     a PDF upload
+// Both need a signed-in user. EventSource can't send the Authorization header, so the stream is read with fetch.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { API_BASE, api, ApiError } from "@/lib/api";
+import { API_BASE, api, ApiError, notifyUnauthorized, readToken } from "@/lib/api";
 import { exchangeFor } from "@/lib/market";
 
 export type IngestState =
@@ -36,43 +37,62 @@ function explain(raw: string): { message: string; detail?: string } {
 
 export function useAutoIngest(symbol: string) {
   const [state, setState] = useState<IngestState>({ phase: "idle" });
-  const source = useRef<EventSource | null>(null);
+  const source = useRef<AbortController | null>(null);
 
   // Leaving the page or switching symbol stops listening (the server finishes the import on its own).
-  useEffect(() => () => source.current?.close(), [symbol]);
+  useEffect(() => () => source.current?.abort(), [symbol]);
   // A new symbol starts fresh.
   const [forSymbol, setForSymbol] = useState(symbol);
   if (forSymbol !== symbol) { setForSymbol(symbol); setState({ phase: "idle" }); }
 
-  const start = useCallback(() => {
-    source.current?.close();
+  const start = useCallback(async () => {
+    source.current?.abort();
+    const ctrl = new AbortController();
+    source.current = ctrl;
+    const token = readToken();
+    if (!token) { notifyUnauthorized(); setState({ phase: "error", message: "Sign in to import documents." }); return; }
     setState({ phase: "running", step: 0, message: "Connecting…" });
-    const es = new EventSource(autoUrl(symbol));
-    source.current = es;
-    let finished = false;
-    es.onmessage = (ev) => {
+
+    // Returns true when the import finished (done or error), so the stream can stop.
+    const onEvent = (raw: string) => {
       let data: { step?: number; message?: string };
-      try { data = JSON.parse(ev.data); } catch { return; }
+      try { data = JSON.parse(raw); } catch { return false; }
       const step = typeof data.step === "number" ? data.step : 0;
       const message = data.message ?? "";
-      if (step === -1) {
-        finished = true;
-        es.close();
-        setState({ phase: "error", ...explain(message) });
-      } else if (step >= INGEST_STEPS) {
-        finished = true;
-        es.close();
-        setState({ phase: "done", message: message || "Documents added." });
-      } else {
-        setState({ phase: "running", step, message });
+      if (step === -1) { setState({ phase: "error", ...explain(message) }); return true; }
+      if (step >= INGEST_STEPS) { setState({ phase: "done", message: message || "Documents added." }); return true; }
+      setState({ phase: "running", step, message });
+      return false;
+    };
+
+    try {
+      const res = await fetch(autoUrl(symbol), { headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" }, signal: ctrl.signal });
+      if (res.status === 401) { notifyUnauthorized(); setState({ phase: "error", message: "Your session expired. Sign in again." }); return; }
+      if (!res.ok || !res.body) {
+        let detail = "";
+        try { const d = await res.json(); detail = typeof d?.detail === "string" ? d.detail : ""; } catch { /* not JSON */ }
+        setState({ phase: "error", message: detail || `The import couldn't start (${res.status}).` });
+        return;
       }
-    };
-    es.onerror = () => {
-      if (finished) return;
-      finished = true;
-      es.close();
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buf = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += value;
+        let cut: number;
+        while ((cut = buf.indexOf("\n\n")) >= 0) {
+          const block = buf.slice(0, cut);
+          buf = buf.slice(cut + 2);
+          const payload = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n");
+          if (payload && onEvent(payload)) { ctrl.abort(); return; }
+        }
+      }
+      setState({ phase: "error", message: "The import stopped before it finished. Try again." });
+    } catch {
+      if (ctrl.signal.aborted) return;
       setState({ phase: "error", message: "Lost the connection to the document service. Check that the API is running, then try again." });
-    };
+    }
   }, [symbol]);
 
   return { state, start };
