@@ -494,34 +494,41 @@ def get_portfolio(response: Response, current_user: models.User = Depends(auth.g
 class SellShares(BaseModel):
     shares: Shares
 
+# Selling within this many shares of the whole lot sells all of it (0.1 + 0.2 must not leave 5.5e-17 shares behind).
+SHARE_EPSILON = 1e-9
+
 @app.post("/api/portfolio/{item_id}/sell")
 def sell_portfolio_item(item_id: int, payload: SellShares, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
+    # FOR UPDATE: a second sell of the same lot waits for the first to commit, then sees what is left (or 404).
     item = db.query(models.PortfolioItem).filter(
         models.PortfolioItem.id == item_id,
         models.PortfolioItem.user_id == current_user.id
-    ).first()
+    ).with_for_update().first()
     if not item:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Item not found")
-        
-    if payload.shares > item.shares:
-        raise HTTPException(status_code=400, detail=f"You only have {item.shares} shares to remove.")
-    elif payload.shares == item.shares:
+
+    if payload.shares > item.shares + SHARE_EPSILON:
+        have = item.shares
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"You only have {have:g} shares to remove.")
+    if item.shares - payload.shares <= SHARE_EPSILON:
         db.delete(item)
     else:
         item.shares -= payload.shares
-    
+
     db.commit()
     return {"message": "Shares updated"}
 
 @app.delete("/api/portfolio/{item_id}")
 def delete_portfolio_item(item_id: int, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
-    item = db.query(models.PortfolioItem).filter(
+    # One DELETE statement: of two concurrent deletes, the second removes nothing and answers 404.
+    deleted = db.query(models.PortfolioItem).filter(
         models.PortfolioItem.id == item_id,
         models.PortfolioItem.user_id == current_user.id
-    ).first()
-    if item:
-        db.delete(item)
-        db.commit()
+    ).delete(synchronize_session=False)
+    db.commit()
+    if deleted:
         return {"message": "Deleted"}
     raise HTTPException(status_code=404, detail="Item not found")
 
