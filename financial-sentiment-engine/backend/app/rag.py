@@ -17,6 +17,8 @@ from llama_index.readers.file import PyMuPDFReader
 import chromadb
 import yfinance as yf
 
+from . import article
+
 class RagError(Exception):
     """A problem the client can act on: `status` is the HTTP status, the message is shown as the error detail."""
     def __init__(self, status: int, message: str):
@@ -229,7 +231,6 @@ async def auto_ingest_us_stream(ticker: str):
 async def auto_ingest_india_stream(ticker: str):
     async def event_generator():
         try:
-            from bs4 import BeautifulSoup
             from curl_cffi import requests as curl_requests
             
             yield dict(data=json.dumps({"step": 1, "message": f"Fetching latest financial news/reports for {ticker} from Yahoo Finance..."}))
@@ -247,24 +248,24 @@ async def auto_ingest_india_stream(ticker: str):
                 
                 # Fetch text of the top 3 news articles
                 combined_text = f"Latest Financial Updates for {ticker}:\n\n"
+                added = 0
                 for item in news[:3]:
-                    url = ""
                     content = item.get('content') or {}
-                    click_url = content.get('clickThroughUrl') or {}
-                    url = click_url.get('url') or item.get('link')
-                    
+                    url = ((content.get('clickThroughUrl') or {}).get('url')
+                           or (content.get('canonicalUrl') or {}).get('url')
+                           or item.get('link'))
+                    title = article.news_title(item) or "Untitled"
                     if url:
                         try:
                             # Use curl_cffi to bypass basic anti-bot protections
                             resp = curl_requests.get(url, impersonate="chrome", timeout=10)
-                            soup = BeautifulSoup(resp.text, 'html.parser')
-                            paragraphs = soup.find_all('p')
-                            article_text = " ".join([p.text for p in paragraphs])
+                            article_text = article.extract_article_text(resp.text)
                             if article_text:
-                                combined_text += f"Headline: {item.get('title')}\n{article_text[:3000]}\n\n"
-                        except:
-                            pass
-                return combined_text
+                                combined_text += f"Headline: {title}\n{article_text[:3000]}\n\n"
+                                added += 1
+                        except Exception as e:
+                            print(f"Skipping an article for {ticker}: {type(e).__name__}")
+                return combined_text if added else None
                 
             text_content = await loop.run_in_executor(None, fetch_india_data)
             
