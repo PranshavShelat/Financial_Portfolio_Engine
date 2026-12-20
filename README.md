@@ -23,3 +23,14 @@ A full-stack web application designed to track user watchlists and aggregate sto
 1. Start Ollama and ensure the model is ready (`ollama run llama3`).
 2. Run `docker-compose up -d --build` from the root directory to spin up the entire stack (Next.js Frontend, FastAPI Backend, Background Worker, PostgreSQL, and Redis).
 3. Access the application immediately at `http://localhost:3000`.
+
+## Configuration
+Settings are read from a `.env` file next to `docker-compose.yml` (it is git-ignored; never commit it).
+
+| Variable | Needed for | Notes |
+|---|---|---|
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | everything | Database credentials. |
+| `JWT_SECRET` | sign-in | Key that signs login tokens. Generate one with `openssl rand -hex 32`. If it is missing, the API makes a random key at startup and logs a warning: it still works, but everyone is signed out whenever the API restarts. |
+| `GEMINI_API` | document Q&A | Google Gemini API key. Without it, the document questions answer 503. |
+
+Older versions signed tokens with a key that was written in the source code. That key is public, so set your own `JWT_SECRET`.

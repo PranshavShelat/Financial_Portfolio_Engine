@@ -1,3 +1,6 @@
+import logging
+import os
+import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 from jose import JWTError, jwt
@@ -9,8 +12,23 @@ from sqlalchemy.orm import Session
 from .database import get_db
 from .models import User
 
-# In production, keep this secret!
-SECRET_KEY = "fse_super_secret_key_change_me_in_prod"
+log = logging.getLogger("fse.auth")
+
+def _load_secret() -> str:
+    """JWT signing key from the JWT_SECRET env var. Without one, a random key is made for this process only, so the
+    API still starts, but every token becomes invalid when the API restarts (users have to sign in again)."""
+    secret = (os.getenv("JWT_SECRET") or "").strip()
+    if secret:
+        return secret
+    log.warning("!" * 72)
+    log.warning("JWT_SECRET is not set: using a random signing key for this process. Sign-ins will NOT survive")
+    log.warning("an API restart. Set JWT_SECRET in .env (e.g. `openssl rand -hex 32`).")
+    log.warning("!" * 72)
+    print("WARNING: JWT_SECRET is not set; using a random per-process signing key. Tokens will not survive a restart.",
+          flush=True)
+    return secrets.token_urlsafe(48)
+
+SECRET_KEY = _load_secret()
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7 # 1 week
 
@@ -39,9 +57,9 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require_exp": True})
+        username = payload.get("sub")
+        if not isinstance(username, str) or not username:
             raise credentials_exception
     except JWTError:
         raise credentials_exception
