@@ -52,6 +52,7 @@ ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS news_url TEXT;
 ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS news_published_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS graded_ok BOOLEAN;
 ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS no_news BOOLEAN DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS idx_sentiment_logs_asset_created ON sentiment_logs (asset_symbol, created_at DESC);
 """
 
 def migrate():
