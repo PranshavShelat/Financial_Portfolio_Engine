@@ -1,6 +1,7 @@
+import math
 import re
+import threading
 import time
-import schedule
 import yfinance as yf
 import psycopg2
 import os
@@ -20,8 +21,11 @@ try:
 except AttributeError:
     pass
 
+OLLAMA_TIMEOUT = 60  # seconds for one grading request
+CYCLE_SECONDS = 300  # a cycle starts every 5 minutes, measured from the previous start
+
 # Initialize Ollama client
-client = ollama.Client(host=OLLAMA_HOST)
+client = ollama.Client(host=OLLAMA_HOST, timeout=OLLAMA_TIMEOUT)
 
 DEFAULT_ASSETS = ["^NSEI", "NQ=F", "BANKBEES.NS", "GLD"]
 NO_NEWS_TEXT = "No recent news found for this asset."
@@ -30,6 +34,7 @@ NO_NEWS_TEXT = "No recent news found for this asset."
 # Anything else (empty, SQL, paths, very long strings) is ignored instead of being sent to Yahoo and the model.
 VALID_TICKER = re.compile(r"[A-Z0-9.^=\-]{1,20}")
 YAHOO_TIMEOUT = 20  # seconds per Yahoo request
+YAHOO_CALL_TIMEOUT = 90  # seconds for a whole Yahoo lookup, which may make several requests
 TICKER_CHECK_TTL = 3600  # seconds a "does Yahoo know this ticker" answer is reused
 
 # Columns added after the first release. Run at startup so an existing database is upgraded in place.
@@ -106,6 +111,24 @@ def get_dynamic_assets():
         logging.warning(f"Ignoring {len(invalid)} invalid ticker(s): {shown}")
     return assets
 
+def run_with_timeout(fn, seconds):
+    """Return fn() or raise TimeoutError if it takes longer than `seconds`. yfinance has no overall timeout, so the
+    call runs in a daemon thread; a call that hangs is abandoned rather than holding up the cycle."""
+    outcome = {}
+    def target():
+        try:
+            outcome["value"] = fn()
+        except BaseException as e:
+            outcome["error"] = e
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        raise TimeoutError(f"no answer within {seconds}s")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("value")
+
 # Yahoo's errors for a symbol it has no data for (as opposed to a network or rate-limit failure).
 YAHOO_MISSING_ERRORS = tuple(
     getattr(yf.exceptions, name) for name in ("YFPricesMissingError", "YFTickerMissingError", "YFTzMissingError")
@@ -121,7 +144,8 @@ def yahoo_knows(ticker, now=None):
     if cached is not None and now - cached[1] < TICKER_CHECK_TTL:
         return cached[0]
     try:
-        history = yf.Ticker(ticker).history(period="1mo", timeout=YAHOO_TIMEOUT)
+        history = run_with_timeout(
+            lambda: yf.Ticker(ticker).history(period="1mo", timeout=YAHOO_TIMEOUT), YAHOO_CALL_TIMEOUT)
         known = history is not None and not history.empty
     except YAHOO_MISSING_ERRORS:
         known = False
@@ -150,8 +174,8 @@ def scrape_news(ticker):
     """Latest headline for the ticker; None when Yahoo has no headline; FETCH_FAILED when the fetch failed."""
     logging.info(f"Scraping news for {ticker}...")
     try:
-        stock = yf.Ticker(ticker)
-        for item in stock.news or []:
+        items = run_with_timeout(lambda: yf.Ticker(ticker).news, YAHOO_CALL_TIMEOUT)
+        for item in items or []:
             parsed = parse_news_item(item)
             if parsed["title"]:
                 return parsed
@@ -271,15 +295,32 @@ def job():
         time.sleep(1) # Be polite between scrapes
     logging.info("Job complete. Waiting for next cycle.")
 
-# Run once immediately, then schedule
+def next_cycle_start(cycle_start, now, interval=CYCLE_SECONDS):
+    """When the next cycle starts: on a fixed cadence counted from this cycle's start, so cycles don't drift by the
+    time each one takes. If this cycle overran, the start times already missed are skipped, not run late."""
+    slots = max(1, math.ceil((now - cycle_start) / interval))
+    return cycle_start + slots * interval
+
+def run_forever(job_fn, interval=CYCLE_SECONDS, clock=time.monotonic, sleep=time.sleep, max_cycles=None):
+    """Run job_fn now and then every `interval` seconds; one cycle at a time, never overlapping."""
+    cycle_start = clock()
+    cycles = 0
+    while max_cycles is None or cycles < max_cycles:
+        try:
+            job_fn()
+        except Exception:
+            logging.exception("Cycle failed; trying again next cycle.")
+        cycles += 1
+        now = clock()
+        next_start = next_cycle_start(cycle_start, now, interval)
+        skipped = round((next_start - cycle_start) / interval) - 1
+        if skipped:
+            logging.warning(f"Cycle took {now - cycle_start:.0f}s, longer than {interval}s: skipping {skipped} cycle(s).")
+        logging.info(f"Next cycle in {max(0, next_start - now):.0f}s.")
+        sleep(max(0, next_start - clock()))
+        cycle_start = next_start
+
 if __name__ == "__main__":
     logging.info(f"Worker started. Connecting to Llama 3 at {OLLAMA_HOST}...")
     migrate()
-    job()
-    
-    # Schedule every 5 minutes
-    schedule.every(5).minutes.do(job)
-    
-    while True:
-        schedule.run_pending()
-        time.sleep(1)
+    run_forever(job)
