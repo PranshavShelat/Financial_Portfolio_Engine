@@ -276,6 +276,26 @@ def save_to_db(asset, sentiment_data, news_source, news=None, graded_ok=None, no
     except Exception as e:
         logging.error(f"Database error: {e}")
 
+def already_graded(asset, headline):
+    """True if the asset's newest stored row is a successful grade of this same headline. Any lookup error
+    returns False, so the headline is graded as usual."""
+    try:
+        conn = psycopg2.connect(DATABASE_URL)
+        try:
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT news_source, graded_ok FROM sentiment_logs
+                WHERE asset_symbol = %s ORDER BY created_at DESC, id DESC LIMIT 1;
+            """, (asset,))
+            row = cur.fetchone()
+            cur.close()
+        finally:
+            conn.close()
+    except Exception as e:
+        logging.error(f"Could not read the last grade for {asset}: {e}")
+        return False
+    return row is not None and row[0] == headline and row[1] is True
+
 def job():
     logging.info("Starting scheduled scraping job...")
     assets = get_dynamic_assets()
@@ -290,6 +310,10 @@ def job():
         elif news is None:
             # Nothing to grade: record that there was no headline instead of grading placeholder text.
             save_to_db(asset, {"sentiment_label": "neutral", "sentiment_score": 50}, NO_NEWS_TEXT, no_news=True)
+        elif already_graded(asset, news["title"]):
+            # Same headline as the last successful grade: keep that grade instead of re-asking the model,
+            # whose answers vary from run to run. Retention always keeps the newest row, so it stays.
+            logging.info(f"Skipping {asset}: headline unchanged since its last grade.")
         else:
             sentiment, graded_ok = analyze_sentiment(asset, news["title"])
             save_to_db(asset, sentiment, news["title"], news=news, graded_ok=graded_ok)
