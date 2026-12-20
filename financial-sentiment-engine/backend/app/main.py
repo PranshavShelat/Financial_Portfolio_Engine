@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Depends, status
+from fastapi import FastAPI, HTTPException, Depends, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 import os
 import psycopg2
@@ -11,7 +11,11 @@ import math
 import urllib.request
 from datetime import datetime, timezone
 from curl_cffi import requests
-from pydantic import BaseModel
+from typing import Annotated, Literal, Optional
+from pydantic import BaseModel, Field
+from fastapi import Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from langchain_community.document_loaders import WebBaseLoader
 from sqlalchemy.orm import Session
 from fastapi.security import OAuth2PasswordRequestForm
@@ -32,6 +36,41 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Bad input answers 400 with one readable sentence in `detail` (the frontend shows `detail` when it is a string).
+FIELD_NAMES = {"shares": "Shares", "purchase_price": "Price", "purchase_date": "Date", "ticker": "Ticker",
+               "username": "Username", "password": "Password", "url": "Link", "query": "Question"}
+
+@app.exception_handler(RequestValidationError)
+async def readable_validation_error(request: Request, exc: RequestValidationError):
+    errors = exc.errors()
+    first = errors[0] if errors else {}
+    loc = [str(x) for x in first.get("loc", ()) if x not in ("body", "query", "path")]
+    field = FIELD_NAMES.get(loc[-1], loc[-1].replace("_", " ").capitalize()) if loc else "Input"
+    kind, ctx = first.get("type", ""), first.get("ctx") or {}
+    if kind in ("greater_than", "greater_than_equal"):
+        msg = f"{field} must be greater than 0." if ctx.get("gt") == 0 else f"{field} is too small."
+    elif kind in ("less_than", "less_than_equal"):
+        msg = f"{field} is too large."
+    elif kind == "finite_number":
+        msg = f"{field} must be a real number."
+    elif kind == "missing":
+        msg = f"{field} is required."
+    elif kind in ("float_parsing", "float_type", "int_parsing", "int_type"):
+        msg = f"{field} must be a number."
+    elif kind in ("string_too_long",):
+        msg = f"{field} is too long."
+    else:
+        msg = f"{field} is not valid."
+    return JSONResponse(status_code=400, content={"detail": msg})
+
+def finite_or_none(x):
+    """The value as a float when it is a real number, else None (JSON can't carry NaN or infinity)."""
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 REDIS_URL = os.getenv("REDIS_URL")
@@ -142,6 +181,7 @@ def get_cached_stock_data(ticker: str):
     except Exception as e:
         print(f"yfinance error for {ticker}: {e}")
         
+    price, prev_close = finite_or_none(price), finite_or_none(prev_close)
     data = {
         "price": price,
         "prev_close": prev_close,
@@ -361,16 +401,20 @@ def toggle_watchlist(item: WatchlistAdd, current_user: models.User = Depends(aut
 
 # --- Portfolio Endpoints ---
 
+# Real, positive and below absurd values; NaN and infinity are refused.
+Shares = Annotated[float, Field(gt=0, le=1e9, allow_inf_nan=False)]
+Price = Annotated[float, Field(gt=0, le=1e7, allow_inf_nan=False)]
+
 class PortfolioAdd(BaseModel):
     ticker: str
-    shares: float
+    shares: Shares
     purchase_date: str
-    purchase_price: float
+    purchase_price: Price
 
 class PortfolioValidate(BaseModel):
     ticker: str
     purchase_date: str
-    purchase_price: float
+    purchase_price: Price
 
 @app.post("/api/portfolio/validate")
 def validate_portfolio_price(item: PortfolioValidate):
@@ -421,26 +465,34 @@ def add_portfolio_item(item: PortfolioAdd, current_user: models.User = Depends(a
     return {"message": "Added to portfolio"}
 
 @app.get("/api/portfolio")
-def get_portfolio(current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
-    items = []
+def get_portfolio(response: Response, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
+    items, skipped = [], []
     for p in current_user.portfolio_items:
+        shares, price = finite_or_none(p.shares), finite_or_none(p.purchase_price)
+        if not shares or shares <= 0 or not price or price <= 0 or p.purchase_date is None:
+            # Saved before input was validated (NaN, infinity, zero or negative): leave it out instead of failing.
+            skipped.append(p.id)
+            continue
         data = get_cached_stock_data(p.ticker)
             
         items.append({
             "id": p.id,
             "ticker": p.ticker,
             "name": p.name,
-            "shares": p.shares,
+            "shares": shares,
             "purchase_date": p.purchase_date.strftime("%Y-%m-%d"),
-            "purchase_price": p.purchase_price,
+            "purchase_price": price,
             "current_price": data["price"],
             "previous_close": data["prev_close"],
             "currency": data["currency"]
         })
+    if skipped:
+        print(f"Portfolio of user {current_user.id}: skipped {len(skipped)} invalid lot(s): {skipped}")
+        response.headers["X-Skipped-Lots"] = ",".join(map(str, skipped))
     return items
 
 class SellShares(BaseModel):
-    shares: float
+    shares: Shares
 
 @app.post("/api/portfolio/{item_id}/sell")
 def sell_portfolio_item(item_id: int, payload: SellShares, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
