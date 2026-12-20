@@ -32,5 +32,6 @@ Settings are read from a `.env` file next to `docker-compose.yml` (it is git-ign
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | everything | Database credentials. |
 | `JWT_SECRET` | sign-in | Key that signs login tokens. Generate one with `openssl rand -hex 32`. If it is missing, the API makes a random key at startup and logs a warning: it still works, but everyone is signed out whenever the API restarts. |
 | `GEMINI_API` | document Q&A | Google Gemini API key. Without it, the document questions answer 503. |
+| `SEC_IDENTITY` | SEC filing import | The SEC asks automated clients to identify themselves: use your name and a contact email, e.g. `Jane Doe jane@example.com`. Without it, the US filing import stops with a message that says so. |
 
 Older versions signed tokens with a key that was written in the source code. That key is public, so set your own `JWT_SECRET`.

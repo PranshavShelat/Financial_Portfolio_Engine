@@ -82,3 +82,11 @@ def test_query_error_is_not_leaked(client, auth, gemini, monkeypatch):
     assert r.status_code == 502
     assert "secret" not in r.json()["detail"]
 
+
+
+def test_us_import_without_sec_identity_explains(client, auth, monkeypatch):
+    monkeypatch.setattr(rag, "ensure_ready", lambda: None)
+    monkeypatch.delenv("SEC_IDENTITY", raising=False)
+    r = client.get("/api/rag/ingest/auto/us/AAPL", headers=auth)
+    assert r.status_code == 200
+    assert "SEC_IDENTITY" in r.text and '"step": -1' in r.text

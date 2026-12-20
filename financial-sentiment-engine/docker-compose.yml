@@ -31,6 +31,7 @@ services:
       - OLLAMA_HOST=http://host.docker.internal:11434
       - GEMINI_API=${GEMINI_API}
       - JWT_SECRET=${JWT_SECRET:-}
+      - SEC_IDENTITY=${SEC_IDENTITY:-}
     depends_on:
       - postgres
       - redis

@@ -152,14 +152,28 @@ async def auto_ingest_us_stream(ticker: str):
             yield dict(data=json.dumps({"step": 1, "message": f"Requesting metadata for {ticker} from SEC EDGAR..."}))
             await asyncio.sleep(0.1)
             
-            os.environ["EDGAR_IDENTITY"] = "FinancialSentimentEngine bot@financialsentiment.com"
-            from edgar import Company
+            identity = (os.getenv("SEC_IDENTITY") or "").strip()
+            if not identity:
+                raise RagError(503, "SEC filing import isn't set up on this server: set SEC_IDENTITY (your name "
+                                    "and contact email, which the SEC requires) and restart the API. You can still upload a PDF.")
+            try:
+                from edgar import Company, set_identity
+            except ImportError as e:
+                print(f"edgartools is not installed: {e}")
+                raise RagError(503, "SEC filing import isn't installed on this server. You can still upload a PDF.")
+            set_identity(identity)
 
             # Use run_in_executor for synchronous EDGAR calls
             loop = asyncio.get_running_loop()
 
             def fetch_filing():
-                c = Company(ticker)
+                try:
+                    c = Company(ticker)
+                except Exception as e:
+                    print(f"EDGAR lookup failed for {ticker}: {type(e).__name__}: {e}")
+                    raise RagError(404, f"SEC EDGAR has no company with the ticker {ticker}.")
+                if getattr(c, "not_found", False):
+                    raise RagError(404, f"SEC EDGAR has no company with the ticker {ticker}.")
                 filings = c.get_filings(form="10-K")
                 if not filings:
                     filings = c.get_filings(form="10-Q")
