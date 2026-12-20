@@ -69,3 +69,24 @@ def test_job_skips_unknown_tickers(fake_yahoo, monkeypatch):
     main.job()
     assert scraped == ["AAPL"]
     assert saved == ["AAPL"]
+
+
+class FakeHTTPError(Exception):
+    """Shaped like curl_cffi's HTTPError: carries the response."""
+    def __init__(self, status):
+        super().__init__(f"HTTP Error {status}: ")
+        self.response = type("Response", (), {"status_code": status})()
+
+
+def test_yahoo_404_means_unknown_and_is_cached(fake_yahoo):
+    fake_yahoo.outcome["ZZZZQQQX"] = FakeHTTPError(404)
+    assert main.yahoo_knows("ZZZZQQQX", now=0) is False
+    assert main.yahoo_knows("ZZZZQQQX", now=10) is False
+    assert len(fake_yahoo.calls) == 1
+
+
+def test_yahoo_server_error_is_not_cached(fake_yahoo):
+    fake_yahoo.outcome["AAPL"] = FakeHTTPError(503)
+    assert main.yahoo_knows("AAPL", now=0) is None
+    assert main.yahoo_knows("AAPL", now=1) is None
+    assert len(fake_yahoo.calls) == 2

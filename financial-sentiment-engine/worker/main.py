@@ -135,6 +135,10 @@ YAHOO_MISSING_ERRORS = tuple(
     getattr(yf.exceptions, name) for name in ("YFPricesMissingError", "YFTickerMissingError", "YFTzMissingError")
     if hasattr(yf.exceptions, name))
 
+def is_not_found(error):
+    """True for an HTTP 404 from Yahoo (raised as an HTTPError carrying the response)."""
+    return getattr(getattr(error, "response", None), "status_code", None) == 404
+
 _ticker_checks = {}  # ticker -> (known_to_yahoo, monotonic time of the check)
 
 def yahoo_knows(ticker, now=None):
@@ -151,8 +155,10 @@ def yahoo_knows(ticker, now=None):
     except YAHOO_MISSING_ERRORS:
         known = False
     except Exception as e:
-        logging.warning(f"Could not check {ticker} with Yahoo: {e}")
-        return None
+        if not is_not_found(e):  # Yahoo answers 404 "Quote not found" for a symbol it doesn't have
+            logging.warning(f"Could not check {ticker} with Yahoo: {e}")
+            return None
+        known = False
     _ticker_checks[ticker] = (known, now)
     return known
 
