@@ -7,6 +7,8 @@ import { TOKEN_KEY, USER_KEY, api, setUnauthorizedHandler } from "./api";
 export type AuthStatus = "loading" | "signed-in" | "signed-out";
 const EXPIRED_KEY = "fse_session_expired";
 const EVENT = "fse-auth";
+// The page this tab chose Sign out on, so that page sends you home instead of to /login?next=….
+let signedOutOn: string | null = null;
 
 interface AuthValue {
   status: AuthStatus;
@@ -64,15 +66,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signIn = useCallback(async (u: string, p: string) => {
     const res = await api.login(u, p);
     clearExpired();
+    signedOutOn = null;
     write(res.access_token, res.username);
   }, []);
   const signUp = useCallback(async (u: string, p: string) => {
     await api.register(u, p);
     const res = await api.login(u, p);
     clearExpired();
+    signedOutOn = null;
     write(res.access_token, res.username);
   }, []);
-  const signOut = useCallback(() => write(null, null), []);
+  const signOut = useCallback(() => { signedOutOn = location.pathname; write(null, null); }, []);
 
   const value = useMemo(() => ({ status, token, username, signIn, signUp, signOut }), [status, token, username, signIn, signUp, signOut]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -84,13 +88,20 @@ export function useAuth() {
   return v;
 }
 
-/** For pages that need an account: sends signed-out visitors to /login and back here afterwards. */
+/**
+ * For pages that need an account: sends signed-out visitors to /login and back here afterwards. After choosing
+ * Sign out on this page it goes to the home page instead (an expired session or another tab still goes to /login).
+ */
 export function useRequireAuth() {
   const auth = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   useEffect(() => {
-    if (auth.status === "signed-out") router.replace(`/login?next=${encodeURIComponent(pathname || "/")}`);
+    if (auth.status !== "signed-out") return;
+    const onPurpose = signedOutOn === location.pathname;
+    signedOutOn = null;
+    if (onPurpose) router.replace("/");
+    else router.replace(`/login?next=${encodeURIComponent(pathname || "/")}`);
   }, [auth.status, pathname, router]);
   return auth;
 }
