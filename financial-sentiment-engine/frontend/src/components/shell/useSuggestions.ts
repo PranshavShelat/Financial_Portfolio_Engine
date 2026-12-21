@@ -25,6 +25,8 @@ export function useSuggestions(query: string, delay = 250) {
   }, [q, delay]);
 
   if (!q) return { items: [] as Suggestion[], status: "idle" as SuggestStatus };
-  if (result.q !== q) return { items: result.items, status: "loading" as SuggestStatus };
+  // The last result belongs to an older query: show nothing selectable until this one answers,
+  // so arrows/Enter/click can't pick a stock from the previous search.
+  if (result.q !== q) return { items: [] as Suggestion[], status: "loading" as SuggestStatus };
   return { items: result.items, status: result.status };
 }
