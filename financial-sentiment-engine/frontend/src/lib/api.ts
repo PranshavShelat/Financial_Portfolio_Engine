@@ -98,10 +98,11 @@ export const api = {
   register: (username: string, password: string) =>
     request<{ message: string }>("/api/register", { method: "POST", json: { username, password } }),
 
-  // Watchlist (POST toggles: adds when missing, removes when present)
+  // Watchlist (POST toggles: adds when missing, removes when present; with `action` it does exactly that, so a
+  // repeated request can't flip it back)
   watchlist: (signal?: AbortSignal) => request<WatchItem[]>("/api/watchlist", { auth: true, signal }),
-  toggleWatchlist: (ticker: string, name: string) =>
-    request<{ message: string; status: "added" | "removed" }>("/api/watchlist", { method: "POST", json: { ticker, name }, auth: true }),
+  toggleWatchlist: (ticker: string, name: string, action?: "add" | "remove") =>
+    request<{ message: string; status: "added" | "removed" }>("/api/watchlist", { method: "POST", json: { ticker, name, action }, auth: true }),
 
   // Portfolio
   portfolio: (signal?: AbortSignal) => request<PortfolioItem[]>("/api/portfolio", { auth: true, signal }),

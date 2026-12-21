@@ -17,6 +17,8 @@ from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from langchain_community.document_loaders import WebBaseLoader
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from fastapi.security import OAuth2PasswordRequestForm
 
@@ -197,6 +199,34 @@ def get_cached_stock_data(ticker: str):
             
     return data
 
+# Yahoo symbols: letters, digits and . ^ = - (BRK-B, RELIANCE.NS, ^NSEI, NQ=F, EURUSD=X), plus & (M&M.NS).
+TICKER_RE = re.compile(r"^[A-Z0-9.^=&\-]{1,20}$")
+WATCHLIST_MAX = 50
+
+def normalize_ticker(raw) -> Optional[str]:
+    """Upper-cased, trimmed symbol, or None when it isn't a plausible Yahoo symbol."""
+    t = (raw or "").strip().upper() if isinstance(raw, str) else ""
+    return t if TICKER_RE.match(t) else None
+
+def require_ticker(raw) -> str:
+    t = normalize_ticker(raw)
+    if not t:
+        raise HTTPException(status_code=400, detail="That isn't a valid ticker symbol. Use letters, numbers, dots or dashes, for example AAPL, BRK-B or RELIANCE.NS.")
+    return t
+
+def lookup_ticker(ticker: str) -> Optional[str]:
+    """The security's name when Yahoo Finance has prices for the symbol, else None."""
+    data = get_cached_stock_data(ticker)
+    return (data.get("name") or ticker) if data.get("price") is not None else None
+
+def require_known_ticker(raw) -> tuple:
+    """(symbol, name) for a symbol Yahoo knows; 400 with a clear message otherwise."""
+    t = require_ticker(raw)
+    name = lookup_ticker(t)
+    if not name:
+        raise HTTPException(status_code=400, detail=f"Couldn't find {t} on Yahoo Finance. Check the symbol (Indian shares end in .NS or .BO).")
+    return t, name
+
 @app.get("/health")
 def health_check():
     health_status = {"status": "ok", "db": "disconnected", "redis": "disconnected", "ollama": ollama_status()}
@@ -238,6 +268,9 @@ def get_latest_sentiments():
         
         result = []
         for row in rows:
+            # Public feed: only well-formed symbols (watchlists are per user; free text must not leak through here).
+            if normalize_ticker(row[0]) != row[0]:
+                continue
             result.append({
                 "asset_symbol": row[0],
                 "sentiment_score": row[1],
@@ -356,7 +389,9 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
 
 class WatchlistAdd(BaseModel):
     ticker: str
-    name: str
+    name: str = Field(default="", max_length=200)
+    # Optional, for idempotent clients: "add" or "remove" does exactly that. Without it the call toggles.
+    action: Optional[Literal["add", "remove"]] = None
 
 @app.get("/api/watchlist")
 def get_watchlist(current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
@@ -384,20 +419,31 @@ def get_watchlist(current_user: models.User = Depends(auth.get_current_user), db
 
 @app.post("/api/watchlist")
 def toggle_watchlist(item: WatchlistAdd, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
-    existing = db.query(models.Watchlist).filter(
-        models.Watchlist.user_id == current_user.id,
-        models.Watchlist.ticker == item.ticker
-    ).first()
-    
-    if existing:
-        db.delete(existing)
+    ticker = require_ticker(item.ticker)
+    mine = db.query(models.Watchlist).filter(models.Watchlist.user_id == current_user.id)
+    # Case-insensitive, so rows saved before symbols were normalised (e.g. "aapl") still match.
+    same = mine.filter(func.upper(models.Watchlist.ticker) == ticker)
+    existing = same.first()
+    action = item.action or ("remove" if existing else "add")
+
+    if action == "remove":
+        same.delete(synchronize_session=False)
         db.commit()
         return {"message": "Removed from watchlist", "status": "removed"}
-    else:
-        new_item = models.Watchlist(user_id=current_user.id, ticker=item.ticker, name=item.name)
-        db.add(new_item)
-        db.commit()
+
+    if existing:
         return {"message": "Added to watchlist", "status": "added"}
+    if mine.count() >= WATCHLIST_MAX:
+        raise HTTPException(status_code=400, detail=f"Your watchlist is full ({WATCHLIST_MAX} stocks). Remove one to add another.")
+    ticker, yahoo_name = require_known_ticker(ticker)
+    name = item.name.strip() or yahoo_name
+    db.add(models.Watchlist(user_id=current_user.id, ticker=ticker, name=name))
+    try:
+        db.commit()
+    except IntegrityError:
+        # Added by a concurrent request in the meantime: the result is the same.
+        db.rollback()
+    return {"message": "Added to watchlist", "status": "added"}
 
 # --- Portfolio Endpoints ---
 
@@ -418,6 +464,7 @@ class PortfolioValidate(BaseModel):
 
 @app.post("/api/portfolio/validate")
 def validate_portfolio_price(item: PortfolioValidate):
+    item.ticker = require_ticker(item.ticker)
     try:
         stock = yf.Ticker(item.ticker)
         import datetime
@@ -441,20 +488,17 @@ def validate_portfolio_price(item: PortfolioValidate):
 
 @app.post("/api/portfolio")
 def add_portfolio_item(item: PortfolioAdd, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
-    validation = validate_portfolio_price(PortfolioValidate(ticker=item.ticker, purchase_date=item.purchase_date, purchase_price=item.purchase_price))
+    ticker, name = require_known_ticker(item.ticker)
+    validation = validate_portfolio_price(PortfolioValidate(ticker=ticker, purchase_date=item.purchase_date, purchase_price=item.purchase_price))
     if not validation["valid"]:
         raise HTTPException(status_code=400, detail=validation["message"])
-        
-    stock = yf.Ticker(item.ticker)
-    info = stock.info or {}
-    name = info.get("shortName") or item.ticker
-    
+
     import datetime
     date_obj = datetime.datetime.strptime(item.purchase_date, "%Y-%m-%d").date()
     
     new_item = models.PortfolioItem(
         user_id=current_user.id, 
-        ticker=item.ticker, 
+        ticker=ticker, 
         name=name,
         shares=item.shares,
         purchase_date=date_obj,

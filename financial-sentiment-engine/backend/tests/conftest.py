@@ -25,6 +25,16 @@ os.environ.pop("GEMINI_API", None)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import httpx  # noqa: E402
+
+# Starlette 0.36 (pinned by fastapi 0.110) passes app= to httpx.Client, which httpx 0.28 removed. Its TestClient
+# also passes its own transport, so the argument can be dropped.
+_httpx_init = httpx.Client.__init__
+if "app" not in _httpx_init.__code__.co_varnames:
+    def _init(self, *args, app=None, **kwargs):
+        _httpx_init(self, *args, **kwargs)
+    httpx.Client.__init__ = _init
+
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 

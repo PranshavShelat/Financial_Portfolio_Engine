@@ -14,6 +14,7 @@ type Phase = "idle" | "checking" | "adding";
 /** Turns the price check's message (same text from /validate and from POST /api/portfolio) into a field error. */
 function fromValidation(message: string, ticker: string, date: string): Errors {
   if (/^Price must be between/i.test(message)) return { price: `${message.replace(/ for this date\.?$/i, "")} on ${formatDate(date)}.` };
+  if (/^(Couldn't find|That isn't a valid ticker)/i.test(message)) return { ticker: message };
   if (/No trading data/i.test(message)) return { date: `No trading data for ${ticker} on ${formatDate(date)}. Pick a day the market was open, or check the symbol.` };
   return { form: message || "The price couldn't be checked. Try again." };
 }

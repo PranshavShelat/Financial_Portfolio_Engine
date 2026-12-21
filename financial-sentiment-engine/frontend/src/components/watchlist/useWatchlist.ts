@@ -19,10 +19,11 @@ const toApiError = (e: unknown) => (e instanceof ApiError ? e : new ApiError("So
 const POLL_MS = 60_000;
 const MAX_PARALLEL = 4;
 
-/** The toggle endpoint flips membership. If the server's state differed from ours, flip again to land where we meant. */
+/** Asks for exactly the state we want. An older API ignores `action` and toggles: then flip again if it differed. */
 async function ensure(ticker: string, name: string, want: "added" | "removed") {
-  const res = await api.toggleWatchlist(ticker, name);
-  if (res.status !== want) await api.toggleWatchlist(ticker, name);
+  const action = want === "added" ? "add" : "remove";
+  const res = await api.toggleWatchlist(ticker, name, action);
+  if (res.status !== want) await api.toggleWatchlist(ticker, name, action);
 }
 
 export function useWatchlist() {

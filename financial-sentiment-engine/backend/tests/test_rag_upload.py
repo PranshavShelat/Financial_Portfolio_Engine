@@ -10,6 +10,12 @@ from app import rag
 PDF = b"%PDF-1.4\n%fake but starts like a PDF\n"
 
 
+@pytest.fixture(autouse=True)
+def model_loaded(monkeypatch):
+    """The embedding model counts as loaded, so these tests don't need HuggingFace or a cached model."""
+    monkeypatch.setattr(rag, "ensure_ready", lambda: None)
+
+
 @pytest.fixture
 def fake_index(monkeypatch):
     """No parsing or embedding: the reader returns one page and the index records what was inserted."""

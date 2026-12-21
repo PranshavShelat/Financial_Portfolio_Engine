@@ -1,5 +1,5 @@
 "use client";
-// Watch / Watching toggle (POST /api/watchlist toggles). Signed-out visitors go to sign in and come back here.
+// Watch / Watching toggle (POST /api/watchlist with an explicit add/remove action). Signed-out visitors go to sign in and come back here.
 import { useCallback, useState } from "react";
 import { Star } from "lucide-react";
 import { Button, ButtonLink, cn, useToast } from "@/components/ui";
@@ -27,17 +27,18 @@ export function WatchButton({ symbol, name }: { symbol: string; name: string }) 
   }
 
   const on = toggled?.symbol === symbol ? toggled.on : !!list.data?.some((w) => w.ticker.toUpperCase() === symbol);
-  const toggle = async (undo = false) => {
+  // `want`: true adds, false removes (explicit, so a double click or a retried request can't flip it back).
+  const toggle = async (want: boolean, undo = false) => {
     setBusy(true);
     try {
-      const res = await api.toggleWatchlist(symbol, name);
+      const res = await api.toggleWatchlist(symbol, name, want ? "add" : "remove");
       const added = res.status === "added";
       setToggled({ symbol, on: added });
       if (!undo) {
         toast({
           tone: "success",
           title: added ? `Added ${symbol} to your watchlist` : `Removed ${symbol} from your watchlist`,
-          action: { label: "Undo", onClick: () => void toggle(true) },
+          action: { label: "Undo", onClick: () => void toggle(!added, true) },
         });
       }
     } catch (e) {
@@ -48,7 +49,7 @@ export function WatchButton({ symbol, name }: { symbol: string; name: string }) 
   };
 
   return (
-    <Button variant="secondary" onClick={() => toggle()} loading={busy} disabled={list.loading && !list.data} aria-pressed={on}
+    <Button variant="secondary" onClick={() => toggle(!on)} loading={busy} disabled={list.loading && !list.data} aria-pressed={on}
       className={cn(on && "border-border-strong")}>
       {!busy && <Star className={cn("size-4 transition-transform", on && "scale-110 fill-current")} aria-hidden />}
       {on ? "Watching" : "Watch"}
