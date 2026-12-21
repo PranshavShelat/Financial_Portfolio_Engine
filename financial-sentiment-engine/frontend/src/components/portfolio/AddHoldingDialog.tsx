@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Dialog, TextField } from "@/components/ui";
 import { ApiError, api } from "@/lib/api";
 import { formatDate } from "@/lib/format";
@@ -54,6 +54,9 @@ function AddForm({ tickerRef, sharesRef, onClose, initialTicker = "", currencyFo
   const [phase, setPhase] = useState<Phase>("idle");
   const dateRef = useRef<HTMLInputElement>(null);
   const priceRef = useRef<HTMLInputElement>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
+  // Errors that came back from the server: focused once the fields are enabled again (a disabled input ignores focus()).
+  const pendingFocus = useRef<Errors | null>(null);
   const today = localToday();
   const symbol = ticker.trim().toUpperCase();
   const cur = symbol ? currencyFor(symbol) ?? (/\.(NS|BO)$/.test(symbol) ? "INR" : null) : null;
@@ -62,7 +65,13 @@ function AddForm({ tickerRef, sharesRef, onClose, initialTicker = "", currencyFo
   const focusFirst = (e: Errors) => {
     const k = (["ticker", "shares", "date", "price"] as const).find((f) => e[f]);
     if (k) ({ ticker: tickerRef, shares: sharesRef, date: dateRef, price: priceRef })[k].current?.focus();
+    else if (e.form) submitRef.current?.focus(); // the alert above announces the message; Enter retries
   };
+  useEffect(() => {
+    if (busy || !pendingFocus.current) return;
+    focusFirst(pendingFocus.current);
+    pendingFocus.current = null;
+  });
   const set = (k: keyof Errors) => setErrors((e) => (e[k] || e.form ? { ...e, [k]: undefined, form: undefined } : e));
 
   const validate = (): Errors => {
@@ -93,7 +102,8 @@ function AddForm({ tickerRef, sharesRef, onClose, initialTicker = "", currencyFo
         const fe = fromValidation(check?.message ?? "", symbol, date);
         setErrors(fe);
         setPhase("idle");
-        return focusFirst(fe);
+        pendingFocus.current = fe;
+        return;
       }
       setPhase("adding");
       await api.addPosition({ ...payload, shares: parseAmount(shares) });
@@ -104,10 +114,13 @@ function AddForm({ tickerRef, sharesRef, onClose, initialTicker = "", currencyFo
       if (err instanceof ApiError && err.kind === "http" && err.status === 400) {
         const fe = fromValidation(err.message, symbol, date);
         setErrors(fe);
-        return focusFirst(fe);
+        pendingFocus.current = fe;
+        return;
       }
       if (err instanceof ApiError && err.kind === "auth") return; // signed out: the page sends you to sign in
-      setErrors({ form: err instanceof ApiError && err.kind === "network" ? err.message : `Couldn't add ${symbol}. ${err instanceof Error ? err.message : ""}`.trim() });
+      const fe = { form: err instanceof ApiError && err.kind === "network" ? err.message : `Couldn't add ${symbol}. ${err instanceof Error ? err.message : ""}`.trim() };
+      setErrors(fe);
+      pendingFocus.current = fe;
     }
   };
 
@@ -130,7 +143,7 @@ function AddForm({ tickerRef, sharesRef, onClose, initialTicker = "", currencyFo
         onChange={(e) => { setPrice(e.target.value); set("price"); }} />
       <div className="-mx-5 -mb-4 mt-1 flex flex-wrap justify-end gap-2 border-t border-border px-5 py-3">
         <Button variant="secondary" onClick={onClose}>Cancel</Button>
-        <Button type="submit" loading={busy}>{phase === "checking" ? "Checking price…" : phase === "adding" ? "Adding…" : "Add holding"}</Button>
+        <Button ref={submitRef} type="submit" loading={busy}>{phase === "checking" ? "Checking price…" : phase === "adding" ? "Adding…" : "Add holding"}</Button>
       </div>
     </form>
   );
