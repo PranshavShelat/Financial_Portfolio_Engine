@@ -56,6 +56,9 @@ services:
       timeout: 10s
       retries: 6
       start_period: 90s
+    # Uploaded and imported documents (the vector store) live in a named volume, so recreating the API keeps them.
+    volumes:
+      - chroma_data:/app/chroma_db
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
@@ -94,3 +97,4 @@ services:
 
 volumes:
   postgres_data:
+  chroma_data:
