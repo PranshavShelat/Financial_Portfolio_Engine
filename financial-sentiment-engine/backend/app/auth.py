@@ -35,10 +35,18 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7 # 1 week
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/login")
 
 def verify_password(plain_password: str, hashed_password: str):
-    return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
+    # bcrypt only uses the first 72 bytes (older versions truncated silently, bcrypt 5 raises): truncate, so long
+    # passwords don't 500 and accounts made under the old behaviour still match.
+    try:
+        return bcrypt.checkpw(plain_password.encode('utf-8')[:72], hashed_password.encode('utf-8'))
+    except ValueError:
+        return False
 
 def get_password_hash(password: str):
     return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+
+# Checked against when the username is unknown, so a login takes as long either way.
+DUMMY_HASH = get_password_hash("not-a-real-password")
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()

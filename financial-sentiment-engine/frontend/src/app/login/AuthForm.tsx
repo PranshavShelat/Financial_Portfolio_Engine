@@ -57,6 +57,10 @@ export function AuthForm({ mode }: { mode: Mode }) {
       if (err instanceof ApiError && err.kind === "http" && /already registered/i.test(msg)) {
         setErrors({ username: "That username is taken. Pick another one or sign in." });
         userRef.current?.focus();
+      } else if (err instanceof ApiError && err.kind === "http" && err.status === 400 && /^(Username|Password)/.test(msg)) {
+        const onUser = msg.startsWith("Username");
+        setErrors(onUser ? { username: msg } : { password: msg });
+        (onUser ? userRef : passRef).current?.focus();
       } else if (err instanceof ApiError && err.kind === "http" && err.status === 401) {
         setErrors({ form: "Incorrect username or password." });
         passRef.current?.focus();

@@ -98,6 +98,7 @@ ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS news_url TEXT;
 ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS news_published_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS graded_ok BOOLEAN;
 ALTER TABLE sentiment_logs ADD COLUMN IF NOT EXISTS no_news BOOLEAN DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS sentiment_logs_asset_created_idx ON sentiment_logs (asset_symbol, created_at DESC);
 """
 NO_NEWS_TEXTS = ("No recent news found for this asset.",)  # what the worker stores when there is no headline
 
@@ -112,8 +113,23 @@ def migrate_sentiment_logs():
     except Exception as e:
         print(f"sentiment_logs migration failed: {e}")
 
+def migrate_users():
+    """Case-insensitive unique usernames. Existing case-duplicates (e.g. Bob and bob) are left alone: the index is
+    skipped with a warning, and register still refuses new case-variants."""
+    try:
+        with engine.begin() as c:
+            dupes = c.exec_driver_sql("SELECT lower(username) FROM users GROUP BY 1 HAVING count(*) > 1").fetchall()
+            if dupes:
+                print(f"WARNING: {len(dupes)} username(s) exist in more than one letter case; skipping the "
+                      "case-insensitive unique index on users. Merge or rename them, then restart the API.")
+            else:
+                c.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_uq ON users (lower(username))")
+    except Exception as e:
+        print(f"users migration failed: {e}")
+
 if DATABASE_URL:
     migrate_sentiment_logs()
+    migrate_users()
 
 def ollama_status() -> str:
     """'connected' if the Ollama server answers within 1.5 s, otherwise 'unreachable'."""
@@ -426,26 +442,41 @@ def summarize_article(req: SummarizeRequest):
 # --- Auth Endpoints ---
 
 class UserCreate(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=1000)
+    password: str = Field(max_length=1000)
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+
+def find_user(db: Session, username: str):
+    """Case-insensitive lookup; an exact match wins when older case-variant accounts exist."""
+    matches = db.query(models.User).filter(func.lower(models.User.username) == username.lower()).all()
+    exact = [u for u in matches if u.username == username]
+    return (exact or matches or [None])[0]
 
 @app.post("/api/register")
 def register_user(user: UserCreate, db: Session = Depends(get_db)):
-    db_user = db.query(models.User).filter(models.User.username == user.username).first()
-    if db_user:
-        raise HTTPException(status_code=400, detail="Username already registered")
-    
-    hashed_password = auth.get_password_hash(user.password)
-    new_user = models.User(username=user.username, hashed_password=hashed_password)
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
+    username = user.username.strip()
+    if not USERNAME_RE.match(username):
+        raise HTTPException(status_code=400, detail="Username must be 3 to 32 characters: letters, numbers, dots, dashes or underscores.")
+    if not 8 <= len(user.password.encode("utf-8")) <= 72:
+        raise HTTPException(status_code=400, detail="Password must be 8 to 72 bytes long (at least 8 characters).")
+    taken = HTTPException(status_code=409, detail="Username already registered")
+    if find_user(db, username):
+        raise taken
+    db.add(models.User(username=username, hashed_password=auth.get_password_hash(user.password)))
+    try:
+        db.commit()
+    except IntegrityError:  # registered by a concurrent request
+        db.rollback()
+        raise taken
     return {"message": "User created successfully"}
 
 @app.post("/api/login")
 def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(models.User.username == form_data.username).first()
-    if not user or not auth.verify_password(form_data.password, user.hashed_password):
+    user = find_user(db, form_data.username.strip())
+    # Unknown users get a bcrypt check too, so the response time doesn't reveal which usernames exist.
+    ok = auth.verify_password(form_data.password, user.hashed_password if user else auth.DUMMY_HASH)
+    if not user or not ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
