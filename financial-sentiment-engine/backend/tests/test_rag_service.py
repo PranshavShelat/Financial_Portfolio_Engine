@@ -67,8 +67,9 @@ def test_query_filters_by_ticker(client, auth, gemini, monkeypatch):
     r = client.post("/api/rag/query", headers=auth, json={"query": "Revenue?", "ticker": "aapl"})
     assert r.status_code == 200
     assert r.json() == {"answer": "No documents have been ingested yet for AAPL.", "citations": []}
-    (f,) = seen["filters"].filters
+    f, visible = seen["filters"].filters
     assert (f.key, f.value) == ("ticker", "AAPL")
+    assert visible.condition == "or" and {x.value for x in visible.filters} == {"shared", "user:1"}
     assert seen["llm"] == "llm"
 
 

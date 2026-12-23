@@ -64,6 +64,49 @@ def ensure_ready():
             print(f"RAG unavailable: vector store at {CHROMA_PATH} could not be opened: {type(e).__name__}: {e}")
             raise RagError(503, "Document Q&A is unavailable right now: the document store couldn't be opened.") from e
         _ready = True
+        mark_legacy_shared()
+
+
+SHARED = "shared"  # owner of imported news and filings, and of documents stored before owners existed
+
+
+def owner_of(user_id) -> str:
+    return f"user:{user_id}" if user_id is not None else SHARED
+
+
+def mark_legacy_shared():
+    """Chunks stored before uploads had an owner get owner=shared, so they stay visible to everyone (and can be
+    filtered on, since Chroma can't match a missing key)."""
+    try:
+        got = chroma_collection.get(include=["metadatas"])
+        ids = [i for i, m in zip(got["ids"], got["metadatas"] or []) if not (m or {}).get("owner")]
+        if ids:
+            metas = [{**(m or {}), "owner": SHARED} for i, m in zip(got["ids"], got["metadatas"]) if i in set(ids)]
+            chroma_collection.update(ids=ids, metadatas=metas)
+            print(f"Marked {len(ids)} older document chunk(s) as shared.")
+    except Exception as e:
+        print(f"Could not mark older documents as shared: {type(e).__name__}: {e}")
+
+
+_write_lock = threading.Lock()
+
+
+def store_documents(documents, source: str, ticker: Optional[str], owner: str):
+    """Replace this owner's earlier copy of the same source for the same ticker, then add the new one, so importing
+    or uploading again doesn't leave duplicate chunks behind."""
+    for doc in documents:
+        doc.metadata.update({"source": source, "owner": owner})
+        if ticker:
+            doc.metadata["ticker"] = ticker
+    with _write_lock:
+        clauses = [{"source": source}, {"owner": owner}] + ([{"ticker": ticker}] if ticker else [])
+        chroma_collection.delete(where={"$and": clauses})
+        index = get_index()
+        if index is None:
+            VectorStoreIndex.from_documents(documents, storage_context=storage_context)
+        else:
+            for doc in documents:
+                index.insert(doc)
 
 
 def gemini_llm():
@@ -114,7 +157,8 @@ async def read_pdf_upload(file: UploadFile) -> bytes:
     return data
 
 
-async def ingest_pdf(file: UploadFile, ticker: Optional[str] = None):
+async def ingest_pdf(file: UploadFile, ticker: Optional[str] = None, user_id=None):
+    """A user's upload: stored with owner user:<id>, so only that user's questions retrieve it."""
     data = await read_pdf_upload(file)
     name = display_name(file.filename)
 
@@ -131,18 +175,8 @@ async def ingest_pdf(file: UploadFile, ticker: Optional[str] = None):
                 raise RagError(400, "The PDF couldn't be read. It may be damaged or password-protected.") from e
         print(f"Ingesting an uploaded PDF: {len(documents)} pages")
 
-        for doc in documents:
-            doc.metadata["source"] = name
-            if ticker:
-                doc.metadata["ticker"] = ticker.upper()
-
         if documents:
-            index = get_index()
-            if index is None:
-                VectorStoreIndex.from_documents(documents, storage_context=storage_context)
-            else:
-                for doc in documents:
-                    index.insert(doc)
+            store_documents(documents, name, (ticker or "").strip().upper() or None, owner_of(user_id))
         return len(documents)
 
     pages = await asyncio.get_running_loop().run_in_executor(None, parse_and_index)
@@ -210,11 +244,7 @@ async def auto_ingest_us_stream(ticker: str):
             await asyncio.sleep(0.1)
             
             def embed_doc():
-                index = get_index()
-                if index is None:
-                    VectorStoreIndex.from_documents([doc], storage_context=storage_context)
-                else:
-                    index.insert(doc)
+                store_documents([doc], doc.metadata["source"], ticker.upper(), SHARED)
             
             await loop.run_in_executor(None, embed_doc)
             
@@ -285,11 +315,7 @@ async def auto_ingest_india_stream(ticker: str):
             await asyncio.sleep(0.1)
             
             def embed_doc():
-                index = get_index()
-                if index is None:
-                    VectorStoreIndex.from_documents([doc], storage_context=storage_context)
-                else:
-                    index.insert(doc)
+                store_documents([doc], doc.metadata["source"], ticker.upper(), SHARED)
             
             await loop.run_in_executor(None, embed_doc)
             
@@ -303,7 +329,7 @@ async def auto_ingest_india_stream(ticker: str):
             
     return event_generator
 
-def query_documents(query_str: str, ticker: Optional[str] = None):
+def query_documents(query_str: str, ticker: Optional[str] = None, user_id=None):
     llm = gemini_llm()  # 503 without a key, before any other work
     index = get_index()
     if index is None:
@@ -336,7 +362,11 @@ def query_documents(query_str: str, ticker: Optional[str] = None):
 
     # Setup query engine with citations
     # Only passages from this ticker's documents (ingestion stores the upper-cased ticker in the metadata).
-    filters = MetadataFilters(filters=[ExactMatchFilter(key="ticker", value=ticker)]) if ticker else None
+    # And only the asking user's own uploads plus shared imports, never another user's uploads.
+    visible = MetadataFilters(filters=[ExactMatchFilter(key="owner", value=owner_of(user_id)),
+                                       ExactMatchFilter(key="owner", value=SHARED)], condition="or")
+    filters = (MetadataFilters(filters=[ExactMatchFilter(key="ticker", value=ticker), visible]) if ticker
+               else visible)
     query_engine = index.as_query_engine(
         llm=llm,
         filters=filters,

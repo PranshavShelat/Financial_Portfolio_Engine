@@ -31,7 +31,12 @@ def fake_index(monkeypatch):
             seen["docs"].append(doc)
 
     monkeypatch.setattr(rag, "PyMuPDFReader", Reader)
+    class Collection:
+        def delete(self, where):
+            seen.setdefault("deleted", []).append(where)
+
     monkeypatch.setattr(rag, "get_index", lambda: Index())
+    monkeypatch.setattr(rag, "chroma_collection", Collection())
     return seen
 
 
@@ -61,7 +66,7 @@ def test_traversal_filename_is_not_used_as_path(client, auth, fake_index, tmp_pa
     (path,) = fake_index["paths"]
     assert os.path.basename(path) != "evil.pdf" and path.endswith(".pdf")
     doc = fake_index["docs"][0]
-    assert doc.metadata == {"source": "evil.pdf", "ticker": "AAPL"}
+    assert doc.metadata == {"source": "evil.pdf", "ticker": "AAPL", "owner": "user:1"}
     assert "SECRET PAGE TEXT" not in capsys.readouterr().out
 
 

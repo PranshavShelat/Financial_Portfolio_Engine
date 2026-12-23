@@ -899,7 +899,7 @@ async def rag_ingest_manual(file: UploadFile = File(...), ticker: str = None,
                             current_user: models.User = Depends(auth.get_current_user)):
     await rag_ready()
     try:
-        return await rag.ingest_pdf(file, ticker)
+        return await rag.ingest_pdf(file, ticker, current_user.id)
     except rag.RagError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     except Exception as e:
@@ -934,7 +934,7 @@ def rag_query(payload: RAGQuery, current_user: models.User = Depends(auth.get_cu
     if not payload.query.strip():
         raise HTTPException(status_code=400, detail="Ask a question first.")
     try:
-        return rag.query_documents(payload.query, payload.ticker)
+        return rag.query_documents(payload.query, payload.ticker, current_user.id)
     except rag.RagError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     except Exception as e:
