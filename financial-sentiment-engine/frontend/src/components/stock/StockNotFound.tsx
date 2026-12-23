@@ -3,18 +3,18 @@
 import Link from "next/link";
 import { SearchX } from "lucide-react";
 import { ButtonLink, EmptyState, Panel, Skeleton } from "@/components/ui";
-import { stockHref, useSuggestions } from "@/components/shell";
+import { shortSymbol, stockHref, useSuggestions } from "@/components/shell";
 import { exchangeName } from "./exchanges";
 
 export function StockNotFound({ symbol }: { symbol: string }) {
   const { items, status } = useSuggestions(symbol, 0);
   const matches = items.filter((s) => s.symbol.toUpperCase() !== symbol).slice(0, 5);
   return (
-    <Panel className="mx-auto max-w-xl">
-      <h1 className="sr-only">{symbol}: not found</h1>
+    <Panel className="mx-auto max-w-xl [overflow-wrap:anywhere]">
+      <h1 className="sr-only">{shortSymbol(symbol)}: not found</h1>
       <EmptyState
         icon={<SearchX />}
-        title={`No stock found for “${symbol}”`}
+        title={`No stock found for “${shortSymbol(symbol)}”`}
         description="Yahoo Finance has no prices for this symbol. Check the spelling, or include the exchange suffix, like RELIANCE.NS for NSE."
         action={<ButtonLink variant="secondary" href="/">Back to dashboard</ButtonLink>}
       />

@@ -47,7 +47,7 @@ export function StockScreen({ symbol }: { symbol: string }) {
       <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
         <div className="min-w-0">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
-            <span className="rounded-sm border border-border bg-surface-2 px-1.5 py-0.5 font-semibold text-text">{symbol}</span>
+            <span className="max-w-full truncate rounded-sm border border-border bg-surface-2 px-1.5 py-0.5 font-semibold text-text">{symbol}</span>
             {exchange && <span>{exchange}</span>}
             {data && <><span aria-hidden className="text-subtle">·</span><span>{data.currency}</span></>}
             {isIndex(symbol) && <Badge>Index</Badge>}
@@ -55,7 +55,7 @@ export function StockScreen({ symbol }: { symbol: string }) {
           {data ? (
             <h1 className="mt-2 truncate text-2xl font-semibold tracking-tight text-text sm:text-3xl">{data.name}</h1>
           ) : failed ? (
-            <h1 className="mt-2 text-2xl font-semibold tracking-tight text-text sm:text-3xl">{symbol}</h1>
+            <h1 className="mt-2 truncate text-2xl font-semibold tracking-tight text-text sm:text-3xl">{symbol}</h1>
           ) : (
             <>
               <h1 className="sr-only">{symbol}</h1>
