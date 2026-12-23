@@ -33,9 +33,12 @@ export function SummaryBento({ groups, statusFor }: { groups: CurrencyGroup[]; s
   const all = groups.flatMap((g) => g.holdings);
   const ext = extremes(all);
   const hasDay = groups.some((g) => g.day != null);
-  const allocs = groups.map((g) => ({ g, a: allocation(g) })).filter(({ a }) => a.slices.length >= 2);
+  // Every currency with a holding gets a bar, even a single holding (100%): money is never added across currencies,
+  // so a one-stock INR portfolio still deserves its own line next to the USD one.
+  const allocs = groups.map((g) => ({ g, a: allocation(g) })).filter(({ a }) => a.slices.length >= 1);
+  const showAlloc = allocs.reduce((n, { a }) => n + a.slices.length, 0) >= 2;
     // Row two shares 12 columns between the tiles the data supports.
-  const row2 = [hasDay && "day", ext && "ext", allocs.length > 0 && "alloc"].filter(Boolean) as string[];
+  const row2 = [hasDay && "day", ext && "ext", showAlloc && "alloc"].filter(Boolean) as string[];
   const SPANS: Record<number, string[]> = { 1: ["lg:col-span-12"], 2: ["lg:col-span-5", "lg:col-span-7"], 3: ["lg:col-span-4", "lg:col-span-3", "lg:col-span-5"] };
   // On two columns: a lone tile or the third tile takes the full width.
   const span = (k: string) => cn(SPANS[row2.length]?.[row2.indexOf(k)], (row2.length === 1 || (row2.length === 3 && k === "alloc")) && "sm:col-span-2");
@@ -119,7 +122,7 @@ export function SummaryBento({ groups, statusFor }: { groups: CurrencyGroup[]; s
         </Tile>
       )}
 
-      {allocs.length > 0 && (
+      {showAlloc && (
         <Tile label="Allocation" className={span("alloc")}>
           <div className="grid gap-6">
             {allocs.map(({ g, a }) => (

@@ -87,6 +87,13 @@ function Watchlist() {
 
   const onRemove = async (row: Row) => {
     const sym = row.ticker;
+    // The row (and the focused button) goes away: move focus to the next row's remove button, or the one above,
+    // or the add field when the list is now empty.
+    const i = sorted.findIndex((v) => v.row === row);
+    const next = i < 0 ? undefined : sorted[i + 1] ?? sorted[i - 1];
+    const nextBtn = next && [...document.querySelectorAll<HTMLButtonElement>(`button[aria-label="${CSS.escape(`Remove ${next.row.ticker} from watchlist`)}"]`)]
+      .find((b) => !b.disabled && b.getClientRects().length > 0);
+    (nextBtn ?? inputRef.current)?.focus();
     try {
       const undo = await wl.remove(sym);
       toast({

@@ -200,11 +200,18 @@ export function PriceChart({ data, currency, period, previousClose, loading, err
     setActive(indexFromX(e.clientX));
   };
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    pointerFocus.current = true; // the focus this press causes must not bring back the crosshair after pointerup
     if (e.pointerType !== "mouse") e.currentTarget.setPointerCapture(e.pointerId);
     setActive(indexFromX(e.clientX));
   };
   const onPointerEnd = (e: PointerEvent<HTMLDivElement>) => {
     if (e.pointerType !== "mouse" || e.type === "pointerleave") setActive(null);
+  };
+  // Keyboard focus shows the latest bar; focus from a tap or click doesn't (the pointer handlers own the crosshair).
+  const pointerFocus = useRef(false);
+  const onFocus = () => {
+    if (!pointerFocus.current && active == null) setActive(n - 1);
+    pointerFocus.current = false;
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (n < 2) return;
@@ -269,7 +276,7 @@ export function PriceChart({ data, currency, period, previousClose, loading, err
         {state === "ready" && yAxis && size.w > 0 && plotH > 0 && (
           <div
             role="group" aria-roledescription="chart" aria-label={`${summary} Use the left and right arrow keys to read prices.`} aria-describedby={descId}
-            tabIndex={0} onKeyDown={onKeyDown} onFocus={() => active == null && setActive(n - 1)} onBlur={() => setActive(null)}
+            tabIndex={0} onKeyDown={onKeyDown} onFocus={onFocus} onBlur={() => { pointerFocus.current = false; setActive(null); }}
             onPointerMove={onPointerMove} onPointerDown={onPointerDown} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd} onPointerLeave={onPointerEnd}
             className="absolute inset-0 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] focus-visible:ring-offset-4 focus-visible:ring-offset-[var(--surface)]"
             style={{ touchAction: "pan-y", cursor: "crosshair" }}>

@@ -49,11 +49,13 @@ function CommandBody({ onClose }: { onClose: () => void }) {
     // With a query, matching pages/actions come first (typing "watch" opens the Watchlist), then stocks.
     if (!q) return list;
     for (const s of stocks) list.push({ id: `s-${s.symbol}`, group: "Stocks", label: `${s.symbol}`, hint: `${s.name} · ${s.exchange}`, icon: <TrendingUp aria-hidden />, run: () => go(stockHref(s.symbol)) });
-    if (/^[a-z0-9.^=-]{1,15}$/i.test(query.trim()) && !stocks.some((s) => s.symbol.toLowerCase() === q))
-      list.push({ id: "s-typed", group: "Stocks", label: `Open ${query.trim().toUpperCase()}`, icon: <Search aria-hidden />, run: () => go(stockHref(query)) });
+    // A typed symbol only when search has nothing to offer: with suggestions showing, the text is likely a company
+    // name ("tesla"), and opening it as a symbol leads nowhere.
+    if (/^[a-z0-9.^=-]{1,15}$/i.test(query.trim()) && (sStatus === "error" || (sStatus === "ready" && stocks.length === 0)))
+      list.push({ id: "s-typed", group: "Stocks", label: `Open “${query.trim().toUpperCase()}” as a symbol`, hint: sStatus === "error" ? "Search is unavailable" : "No matching stocks", icon: <Search aria-hidden />, run: () => go(stockHref(query)) });
     return list;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stocks, q, query, pathname, theme, status]);
+  }, [stocks, sStatus, q, query, pathname, theme, status]);
 
   const sel = Math.min(active, cmds.length - 1);
   const onKey = (e: React.KeyboardEvent) => {

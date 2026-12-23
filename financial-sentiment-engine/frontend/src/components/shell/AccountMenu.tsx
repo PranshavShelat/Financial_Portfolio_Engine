@@ -1,4 +1,5 @@
 "use client";
+import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { LogOut, Star, User, Wallet } from "lucide-react";
 import { ButtonLink, Menu, Skeleton, useToast } from "@/components/ui";
@@ -9,8 +10,21 @@ export function AccountMenu() {
   const { status, username, signOut } = useAuth();
   const router = useRouter();
   const toast = useToast();
+  // Signing out (here or from ⌘K) removes the focused control: put focus on "Sign in" instead of <body>.
+  const signInRef = useRef<HTMLAnchorElement>(null);
+  const prev = useRef(status);
+  useEffect(() => {
+    const was = prev.current;
+    prev.current = status;
+    if (was !== "signed-in" || status !== "signed-out") return;
+    const id = requestAnimationFrame(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body || !a.isConnected) signInRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [status]);
   if (status === "loading") return <Skeleton className="h-8 w-20" />;
-  if (status === "signed-out") return <ButtonLink href="/login" size="sm" variant="secondary">Sign in</ButtonLink>;
+  if (status === "signed-out") return <ButtonLink ref={signInRef} href="/login" size="sm" variant="secondary">Sign in</ButtonLink>;
   const initial = (username ?? "?").slice(0, 1).toUpperCase();
   return (
     <Menu

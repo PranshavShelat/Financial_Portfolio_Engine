@@ -1,6 +1,6 @@
 "use client";
 // The big tile: price readout (follows the chart crosshair), today's change, market state, period switcher, chart.
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Clock } from "lucide-react";
 import { cn, Delta, ErrorState, Panel, Price, Skeleton } from "@/components/ui";
 import { formatMoney } from "@/lib/format";
@@ -23,6 +23,14 @@ export function PriceTile({ symbol, overview, failed, retrying, onRetry, period,
   className?: string;
 }) {
   const [point, setPoint] = useState<ChartPoint | null>(null);
+  // 1D ends at the quote, so the chart's change agrees with the price and change above it (an exchange's
+  // 5-minute bars can lag its quote, as on NSE). The last bar is the one in progress, so its close is the latest price.
+  const live = period === "1d" ? overview?.price ?? null : null;
+  const chartBars = useMemo(() => {
+    const b = bars.bars;
+    if (live == null || !b.length || b[b.length - 1].Close === live) return b;
+    return [...b.slice(0, -1), { ...b[b.length - 1], Close: live }];
+  }, [bars.bars, live]);
 
   if (failed) {
     return (
@@ -78,7 +86,7 @@ export function PriceTile({ symbol, overview, failed, retrying, onRetry, period,
       <PriceChart
         className="mt-4 flex-1"
         symbol={symbol}
-        data={bars.bars}
+        data={chartBars}
         currency={overview?.currency ?? "USD"}
         period={period}
         previousClose={overview?.previousClose}

@@ -1,7 +1,7 @@
 "use client";
 // The stock page: header with quick actions, then a bento of tiles (price and chart, sentiment summary, key stats,
 // headlines, document Q&A). Prices and headlines load independently, so one failing never hides the other.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge, Skeleton } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import { HttpError, StockNotFoundError, type Period } from "@/lib/market";
@@ -32,6 +32,11 @@ export function StockScreen({ symbol }: { symbol: string }) {
   const bars = useBars(symbol, period, data);
   const year = useYear(symbol, !!data);
   const headlines = useHeadlines(symbol);
+  // Key stats use the same year of closes as the 1Y chart. When that chart loads after the year request failed
+  // (say after its "Try again"), load the stats' copy again too; it comes from the chart's cache.
+  const yearFailed = !!year.error, { reload: reloadYear } = year;
+  const yearChart = period === "1y" && bars.bars.length > 0 ? bars.bars : null;
+  useEffect(() => { if (yearChart && yearFailed) reloadYear(); }, [yearChart, yearFailed, reloadYear]);
   const exchange = exchangeName(useExchange(symbol));
 
   if (overview.error instanceof StockNotFoundError) return <StockNotFound symbol={symbol} />;
@@ -42,7 +47,7 @@ export function StockScreen({ symbol }: { symbol: string }) {
       <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
         <div className="min-w-0">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
-            <span className="rounded-sm border border-border bg-surface-2 px-1.5 py-0.5 font-semibold text-text">{symbol}</span>
+            <span className="max-w-full truncate rounded-sm border border-border bg-surface-2 px-1.5 py-0.5 font-semibold text-text">{symbol}</span>
             {exchange && <span>{exchange}</span>}
             {data && <><span aria-hidden className="text-subtle">·</span><span>{data.currency}</span></>}
             {isIndex(symbol) && <Badge>Index</Badge>}
@@ -50,7 +55,7 @@ export function StockScreen({ symbol }: { symbol: string }) {
           {data ? (
             <h1 className="mt-2 truncate text-2xl font-semibold tracking-tight text-text sm:text-3xl">{data.name}</h1>
           ) : failed ? (
-            <h1 className="mt-2 text-2xl font-semibold tracking-tight text-text sm:text-3xl">{symbol}</h1>
+            <h1 className="mt-2 truncate text-2xl font-semibold tracking-tight text-text sm:text-3xl">{symbol}</h1>
           ) : (
             <>
               <h1 className="sr-only">{symbol}</h1>
