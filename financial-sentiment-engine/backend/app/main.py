@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from curl_cffi import requests
 from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, Field
-from fastapi import Request
+from fastapi import Path as PathParam, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import func
@@ -40,7 +40,8 @@ app.add_middleware(
 
 # Bad input answers 400 with one readable sentence in `detail` (the frontend shows `detail` when it is a string).
 FIELD_NAMES = {"shares": "Shares", "purchase_price": "Price", "purchase_date": "Date", "ticker": "Ticker",
-               "username": "Username", "password": "Password", "url": "Link", "query": "Question"}
+               "username": "Username", "password": "Password", "url": "Link", "query": "Question",
+               "item_id": "Item id"}
 
 @app.exception_handler(RequestValidationError)
 async def readable_validation_error(request: Request, exc: RequestValidationError):
@@ -304,7 +305,7 @@ def get_latest_sentiments():
         return result
     except Exception as e:
         print(f"Error fetching data: {e}")
-        return []
+        raise HTTPException(status_code=503, detail="The sentiment feed is unavailable right now (database error).")
 
 @app.get("/api/suggestions")
 def get_suggestions(q: str):
@@ -313,9 +314,9 @@ def get_suggestions(q: str):
         return []
         
     try:
-        url = f"https://query2.finance.yahoo.com/v1/finance/search?q={q}"
-        # Use curl_cffi to impersonate Chrome and bypass Yahoo's TLS blocks
-        resp = requests.get(url, impersonate="chrome")
+        # Use curl_cffi to impersonate Chrome and bypass Yahoo's TLS blocks; params= encodes q (e.g. "a&region=IN")
+        resp = requests.get("https://query2.finance.yahoo.com/v1/finance/search", params={"q": q[:100]},
+                            impersonate="chrome", timeout=10)
         data = resp.json()
         quotes = data.get("quotes", [])
         
@@ -332,7 +333,7 @@ def get_suggestions(q: str):
         return results[:5]
     except Exception as e:
         print(f"Suggestion Error: {e}")
-        return []
+        raise HTTPException(status_code=503, detail="Suggestions are unavailable right now.")
 
 class SummarizeRequest(BaseModel):
     url: str = Field(max_length=2048)
@@ -663,7 +664,7 @@ class SellShares(BaseModel):
 SHARE_EPSILON = 1e-9
 
 @app.post("/api/portfolio/{item_id}/sell")
-def sell_portfolio_item(item_id: int, payload: SellShares, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
+def sell_portfolio_item(item_id: Annotated[int, PathParam(ge=1, le=2**31 - 1)], payload: SellShares, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
     # FOR UPDATE: a second sell of the same lot waits for the first to commit, then sees what is left (or 404).
     item = db.query(models.PortfolioItem).filter(
         models.PortfolioItem.id == item_id,
@@ -686,7 +687,7 @@ def sell_portfolio_item(item_id: int, payload: SellShares, current_user: models.
     return {"message": "Shares updated"}
 
 @app.delete("/api/portfolio/{item_id}")
-def delete_portfolio_item(item_id: int, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
+def delete_portfolio_item(item_id: Annotated[int, PathParam(ge=1, le=2**31 - 1)], current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
     # One DELETE statement: of two concurrent deletes, the second removes nothing and answers 404.
     deleted = db.query(models.PortfolioItem).filter(
         models.PortfolioItem.id == item_id,
@@ -697,8 +698,16 @@ def delete_portfolio_item(item_id: int, current_user: models.User = Depends(auth
         return {"message": "Deleted"}
     raise HTTPException(status_code=404, detail="Item not found")
 
+CHART_PERIODS = ("1d", "5d", "1mo", "3mo", "6mo", "ytd", "1y", "2y", "5y", "10y", "max")
+NOT_FOUND = "No prices found for that symbol."
+
 @app.get("/api/chart/{ticker}")
 def get_chart(ticker: str, period: str = "1mo"):
+    if period not in CHART_PERIODS:
+        raise HTTPException(status_code=400, detail=f"Unknown chart period. Use one of: {', '.join(CHART_PERIODS)}.")
+    ticker = normalize_ticker(ticker)
+    if not ticker:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
     try:
         stock = yf.Ticker(ticker)
         
@@ -732,15 +741,19 @@ def get_chart(ticker: str, period: str = "1mo"):
                 "Date": date_str,
                 "Close": float(row['Close'])
             })
-            
-        return formatted_chart
     except Exception as e:
         print(f"Chart Error for {ticker}: {e}")
-        return []
+        raise HTTPException(status_code=503, detail="Prices are unavailable right now. Try again in a moment.")
+    if not formatted_chart:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return formatted_chart
 
 @app.get("/api/search/{ticker}")
 def search_ticker(ticker: str):
     """Fetch real-time yfinance data and live sentiment for a searched ticker."""
+    ticker = normalize_ticker(ticker)
+    if not ticker:
+        raise HTTPException(status_code=404, detail="Ticker not found or failed to fetch.")
     try:
         stock = yf.Ticker(ticker)
         info = stock.info or {}
@@ -760,9 +773,11 @@ def search_ticker(ticker: str):
                 "Close": float(row['Close'])
             })
             
-        current_price = info.get("currentPrice", info.get("regularMarketPrice", 0))
-        if current_price is None or math.isnan(current_price):
+        current_price = finite_or_none(info.get("currentPrice", info.get("regularMarketPrice")))
+        if not current_price:
             current_price = formatted_chart[-1]["Close"] if formatted_chart else 0
+        if not current_price and not formatted_chart:
+            raise LookupError("no prices")  # unknown symbol: Yahoo has neither a quote nor bars
 
         return {
             "symbol": ticker.upper(),
