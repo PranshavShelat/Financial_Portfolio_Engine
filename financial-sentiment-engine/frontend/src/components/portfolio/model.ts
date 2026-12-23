@@ -153,7 +153,15 @@ export function extremes(holdings: Holding[]): { best: Holding; worst: Holding }
   return { best: sorted[0], worst: sorted[sorted.length - 1] };
 }
 
-export interface Slice { key: string; label: string; amount: number; share: number }
+export interface Slice {
+  key: string; label: string; amount: number; share: number;
+  /** The company's own move today, price vs previous close, in %; null when either is missing. "Other" is value-weighted. */
+  dayPct: number | null;
+}
+
+/** A holding's move today: price vs previous close (the company's change, whatever the lots' purchase dates). */
+export const stockDayPct = (h: Holding) =>
+  h.price != null && h.previousClose != null ? (h.price / h.previousClose - 1) * 100 : null;
 
 /**
  * Allocation within one currency. By market value when every holding has a price, else by cost basis (said in the UI).
@@ -162,7 +170,7 @@ export interface Slice { key: string; label: string; amount: number; share: numb
 export function allocation(group: CurrencyGroup, max = 6): { basis: "value" | "cost"; slices: Slice[] } {
   const basis = group.unpriced.length ? "cost" : "value";
   const rows = group.holdings
-    .map((h) => ({ key: h.key, label: h.ticker, amount: basis === "value" ? h.value ?? 0 : h.cost }))
+    .map((h) => ({ key: h.key, label: h.ticker, amount: basis === "value" ? h.value ?? 0 : h.cost, dayPct: stockDayPct(h) }))
     .filter((r) => r.amount > 0)
     .sort((a, b) => b.amount - a.amount);
   const total = rows.reduce((s, r) => s + r.amount, 0);
@@ -170,7 +178,10 @@ export function allocation(group: CurrencyGroup, max = 6): { basis: "value" | "c
   let kept = rows;
   if (rows.length > max) {
     const rest = rows.slice(max - 1);
-    kept = [...rows.slice(0, max - 1), { key: "other", label: `Other (${rest.length})`, amount: rest.reduce((s, r) => s + r.amount, 0) }];
+    const known = rest.filter((r) => r.dayPct != null);
+    const knownAmt = known.reduce((s, r) => s + r.amount, 0);
+    const dayPct = knownAmt ? known.reduce((s, r) => s + r.amount * (r.dayPct as number), 0) / knownAmt : null;
+    kept = [...rows.slice(0, max - 1), { key: "other", label: `Other (${rest.length})`, amount: rest.reduce((s, r) => s + r.amount, 0), dayPct }];
   }
   return { basis, slices: kept.map((r) => ({ ...r, share: (r.amount / total) * 100 })) };
 }
