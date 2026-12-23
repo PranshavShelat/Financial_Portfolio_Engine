@@ -1,6 +1,6 @@
-# Financial Sentiment Engine: frontend
+# LLM-Powered Stock Insights: frontend
 
-The Next.js app for the Financial Sentiment Engine: dashboard, watchlist, stock pages and portfolio. It talks to the FastAPI backend in `../backend`. See the [main README](../../README.md) for the whole stack.
+The Next.js app for LLM-Powered Stock Insights: dashboard, watchlist, stock pages and portfolio. It talks to the FastAPI backend in `../backend`. See the [main README](../../README.md) for the whole stack.
 
 ## Development
 ```bash

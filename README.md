@@ -1,4 +1,4 @@
-# Financial Sentiment Engine
+# LLM-Powered Stock Insights
 
 A full-stack web application that tracks watchlists and stock portfolios, with live prices and news sentiment graded by a locally hosted Llama 3 model.
 
@@ -38,6 +38,8 @@ A full-stack web application that tracks watchlists and stock portfolios, with l
   Ollama must be running and listening on port 11434 (its default). The containers reach it at `host.docker.internal:11434`. On Linux, start it with `OLLAMA_HOST=0.0.0.0:11434 ollama serve` so that it accepts connections from containers.
 
 ## Getting Started
+The app was first called Financial Sentiment Engine. The `financial-sentiment-engine/` folder, the Compose project, container and database names, and environment variables are unchanged, so existing setups keep working.
+
 1. Create your settings file and fill it in (see [Configuration](#configuration)):
    ```bash
    cd financial-sentiment-engine

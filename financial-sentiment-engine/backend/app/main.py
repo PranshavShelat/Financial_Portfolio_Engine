@@ -27,7 +27,7 @@ from .database import engine, get_db
 # Create the database tables
 models.Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="Financial Sentiment Engine API")
+app = FastAPI(title="LLM-Powered Stock Insights API")
 
 # Browser origins allowed to call the API: CORS_ORIGINS, comma-separated (default: the local Next.js frontend)
 CORS_ORIGINS = [o.strip().rstrip("/") for o in

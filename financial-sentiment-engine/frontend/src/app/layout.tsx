@@ -7,7 +7,7 @@ import "./globals.css";
 const geist = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: { default: "Financial Sentiment Engine", template: "%s · Financial Sentiment Engine" },
+  title: { default: "LLM-Powered Stock Insights", template: "%s · LLM-Powered Stock Insights" },
   description: "Live prices, your portfolio and AI-graded news sentiment for the stocks you follow.",
 };
 
