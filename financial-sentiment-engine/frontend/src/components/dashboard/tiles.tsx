@@ -23,10 +23,20 @@ export function Tile({ title, className, children }: { title: string; className?
 const ORDER: SentimentLabel[] = ["bullish", "neutral", "bearish"];
 const BAR: Record<SentimentLabel, string> = { bullish: "bg-bull", neutral: "bg-neutral", bearish: "bg-bear" };
 const TEXT: Record<SentimentLabel, string> = { bullish: "text-bull", neutral: "text-neutral", bearish: "text-bear" };
-const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0);
+/** Whole percentages that add up to 100 (largest remainder: the leftover points go to the biggest fractions). */
+function splitPercents(split: Record<SentimentLabel, number>, of: number): Record<SentimentLabel, number> {
+  const out = { bullish: 0, neutral: 0, bearish: 0 };
+  if (!of) return out;
+  const exact = ORDER.map((l) => ({ l, v: (split[l] / of) * 100 }));
+  for (const e of exact) out[e.l] = Math.floor(e.v);
+  let left = 100 - ORDER.reduce((n, l) => n + out[l], 0);
+  for (const e of [...exact].sort((a, b) => (b.v % 1) - (a.v % 1))) if (left-- > 0) out[e.l] += 1;
+  return out;
+}
 
 /** Bullish / neutral / bearish among graded headlines: one proportional bar, then each word with its count. */
 export function SplitTile({ s, className }: { s: PulseSummary; className?: string }) {
+  const pct = splitPercents(s.split, s.graded);
   return (
     <Tile title="Sentiment split" className={className}>
       {s.graded === 0 ? (
@@ -44,7 +54,7 @@ export function SplitTile({ s, className }: { s: PulseSummary; className?: strin
               <div key={l} className="min-w-0">
                 <dt className={cn("text-sm font-semibold", TEXT[l])}>{sentimentWord[l]}</dt>
                 <dd className="num mt-0.5 text-stat font-semibold text-text">{s.split[l]}</dd>
-                <dd className="num text-xs text-subtle">{pct(s.split[l], s.graded)}%</dd>
+                <dd className="num text-xs text-subtle">{pct[l]}%</dd>
                 {s.splitSymbols[l].length > 0 && (
                   <dd className="mt-2 hidden text-xs leading-5 text-muted sm:block">
                     <span className="sr-only">Tickers: </span>{s.splitSymbols[l].join(", ")}
