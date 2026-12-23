@@ -1,7 +1,7 @@
 "use client";
 // The stock page: header with quick actions, then a bento of tiles (price and chart, sentiment summary, key stats,
 // headlines, document Q&A). Prices and headlines load independently, so one failing never hides the other.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge, Skeleton } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import { HttpError, StockNotFoundError, type Period } from "@/lib/market";
@@ -32,6 +32,11 @@ export function StockScreen({ symbol }: { symbol: string }) {
   const bars = useBars(symbol, period, data);
   const year = useYear(symbol, !!data);
   const headlines = useHeadlines(symbol);
+  // Key stats use the same year of closes as the 1Y chart. When that chart loads after the year request failed
+  // (say after its "Try again"), load the stats' copy again too; it comes from the chart's cache.
+  const yearFailed = !!year.error, { reload: reloadYear } = year;
+  const yearChart = period === "1y" && bars.bars.length > 0 ? bars.bars : null;
+  useEffect(() => { if (yearChart && yearFailed) reloadYear(); }, [yearChart, yearFailed, reloadYear]);
   const exchange = exchangeName(useExchange(symbol));
 
   if (overview.error instanceof StockNotFoundError) return <StockNotFound symbol={symbol} />;
