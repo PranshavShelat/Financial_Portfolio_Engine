@@ -29,10 +29,12 @@ models.Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Financial Sentiment Engine API")
 
-# Allow the Next.js frontend running locally to fetch data
+# Browser origins allowed to call the API: CORS_ORIGINS, comma-separated (default: the local Next.js frontend)
+CORS_ORIGINS = [o.strip().rstrip("/") for o in
+                os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
