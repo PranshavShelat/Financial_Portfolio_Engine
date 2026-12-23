@@ -146,11 +146,25 @@ export function groupByCurrency(holdings: Holding[]): CurrencyGroup[] {
 }
 
 /** Best and worst holding by P/L % (a percentage compares across currencies). Needs two priced holdings. */
-export function extremes(holdings: Holding[]): { best: Holding; worst: Holding } | null {
+/**
+ * Best and worst holdings by P/L % since purchase: up to `n` each, never the same holding on both lists
+ * (with fewer than 2n priced holdings the top half is "best" and the bottom half "worst").
+ */
+export function extremes(holdings: Holding[], n = 3): { best: Holding[]; worst: Holding[] } | null {
   const priced = holdings.filter((h) => h.plPct != null);
   if (priced.length < 2) return null;
   const sorted = [...priced].sort((a, b) => b.plPct! - a.plPct!);
-  return { best: sorted[0], worst: sorted[sorted.length - 1] };
+  const k = Math.min(n, Math.floor(sorted.length / 2));
+  return { best: sorted.slice(0, Math.min(n, sorted.length - k)), worst: sorted.slice(-k).reverse() };
+}
+
+/** Holdings that moved most today, by the size of the company's own move (up or down). */
+export function movers(holdings: Holding[], n = 4): { h: Holding; pct: number }[] {
+  return holdings
+    .map((h) => ({ h, pct: stockDayPct(h) }))
+    .filter((m): m is { h: Holding; pct: number } => m.pct != null)
+    .sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct))
+    .slice(0, n);
 }
 
 export interface Slice {

@@ -26,13 +26,12 @@ export function AllocationBar({ slices, currency, label }: { slices: Slice[]; cu
     .map((s) => `${s.label} ${formatPercent(s.share, { signed: false, digits: 1 })}, ${dayText(s.dayPct)}`)
     .join("; ");
   const gap = slices.length > 1 ? 2.5 : 0;
-  let at = 0;
-  const arcs = slices.map((s) => {
-    const len = Math.max((s.share / 100) * C - gap, 0.5);
-    const arc = { s, len, offset: -at };
-    at += (s.share / 100) * C;
-    return arc;
-  });
+  // Each arc starts where the shares before it end.
+  const arcs = slices.map((s, i) => ({
+    s,
+    len: Math.max((s.share / 100) * C - gap, 0.5),
+    offset: -slices.slice(0, i).reduce((sum, p) => sum + (p.share / 100) * C, 0),
+  }));
   return (
     <figure className="flex flex-col gap-3">
       <figcaption className="text-xs text-subtle">{label} · colour shows today&apos;s move</figcaption>

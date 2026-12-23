@@ -2,8 +2,8 @@ import Link from "next/link";
 import { Delta, cn } from "@/components/ui";
 import { stockHref } from "@/components/shell";
 import { formatMoney } from "@/lib/format";
-import { AllocationBar } from "./AllocationBar";
-import { allocation, extremes, type CurrencyGroup, type Holding } from "./model";
+import { AllocationBar, dayFill } from "./AllocationBar";
+import { allocation, extremes, movers, type CurrencyGroup, type Holding } from "./model";
 import type { ExchangeStatus } from "./usePortfolio";
 
 function Tile({ label, className, children, footer }: { label: string; className?: string; children: React.ReactNode; footer?: React.ReactNode }) {
@@ -32,6 +32,8 @@ export function SummaryBento({ groups, statusFor }: { groups: CurrencyGroup[]; s
   const multi = groups.length > 1;
   const all = groups.flatMap((g) => g.holdings);
   const ext = extremes(all);
+  const moves = movers(all);
+  const maxMove = Math.max(...moves.map((m) => Math.abs(m.pct)), 0.01);
   const hasDay = groups.some((g) => g.day != null);
   // Every currency with a holding gets a bar, even a single holding (100%): money is never added across currencies,
   // so a one-stock INR portfolio still deserves its own line next to the USD one.
@@ -100,25 +102,51 @@ export function SummaryBento({ groups, statusFor }: { groups: CurrencyGroup[]; s
               )}
             </div>
           ))}
+          {moves.length >= 2 && (
+            <div className="mt-auto flex flex-col gap-2 border-t border-border pt-4">
+              <p className="text-xs font-medium text-subtle">Biggest moves today</p>
+              <ul className="grid grid-cols-[max-content_1fr_auto] items-center gap-x-3 gap-y-2 text-sm">
+                {moves.map(({ h, pct }) => (
+                  <li key={h.key} className="contents">
+                    <Link href={stockHref(h.ticker)} className="truncate font-medium text-text hover:underline">{h.ticker}</Link>
+                    <span aria-hidden className="relative h-1.5 rounded-full bg-[color-mix(in_srgb,var(--text)_8%,transparent)]">
+                      <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${Math.max((Math.abs(pct) / maxMove) * 100, 4)}%`, background: dayFill(pct) }} />
+                    </span>
+                    <span className="flex items-baseline gap-2">
+                      <Delta value={pct} className="text-sm" />
+                      {h.day && <Delta value={h.day.abs} kind="money" currency={h.currency} icon={false} className="w-20 text-right text-xs font-normal" />}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </Tile>
       )}
 
       {ext && (
         <Tile label="Best and worst" className={span("ext")} footer="By profit/loss %, since purchase.">
-          <dl className="flex flex-col gap-3">
-            {([["Best", ext.best], ["Worst", ext.worst]] as const).map(([k, h]) => (
-              <div key={k} className="flex items-baseline justify-between gap-3">
-                <dt className="min-w-0">
-                  <span className="block text-xs text-subtle">{k}</span>
-                  <Link href={stockHref(h.ticker)} className="truncate font-semibold text-text hover:underline">{h.ticker}</Link>
-                </dt>
-                <dd className="flex flex-col items-end">
-                  <Delta value={h.plPct} className="font-semibold" />
-                  <Delta value={h.pl} kind="money" currency={h.currency} icon={false} className="text-xs font-normal" />
-                </dd>
+          <div className="flex flex-col gap-5">
+            {([["Best", ext.best], ["Worst", ext.worst]] as const).map(([k, list]) => (
+              <div key={k} className="flex flex-col gap-2">
+                <p className="text-xs font-medium text-subtle">{k}</p>
+                <ol className="flex flex-col gap-2.5">
+                  {list.map((h, i) => (
+                    <li key={h.key} className="flex items-baseline justify-between gap-3">
+                      <span className="flex min-w-0 items-baseline gap-2">
+                        <span className="num w-3 text-xs text-subtle">{i + 1}</span>
+                        <Link href={stockHref(h.ticker)} className="truncate font-semibold text-text hover:underline">{h.ticker}</Link>
+                      </span>
+                      <span className="flex flex-col items-end">
+                        <Delta value={h.plPct} className="font-semibold" />
+                        <Delta value={h.pl} kind="money" currency={h.currency} icon={false} className="text-xs font-normal" />
+                      </span>
+                    </li>
+                  ))}
+                </ol>
               </div>
             ))}
-          </dl>
+          </div>
         </Tile>
       )}
 
