@@ -231,7 +231,8 @@ def analyze_sentiment(asset, news_text):
         logging.error(f"Llama 3 grading failed for {asset}: {e}")
         return {"sentiment_label": "neutral", "sentiment_score": 50}, False
 
-# Rows older than this are deleted, except each asset's newest row, which is always kept.
+# Rows older than this are deleted, except each asset's newest row and its newest successful grade,
+# which are always kept.
 RETENTION = "10 minutes"
 
 PRUNE_SQL = """
@@ -241,12 +242,19 @@ PRUNE_SQL = """
           SELECT DISTINCT ON (asset_symbol) id
           FROM sentiment_logs
           ORDER BY asset_symbol, created_at DESC, id DESC
+      )
+      AND id NOT IN (
+          SELECT DISTINCT ON (asset_symbol) id
+          FROM sentiment_logs
+          WHERE graded_ok IS TRUE
+          ORDER BY asset_symbol, created_at DESC, id DESC
       );
 """
 
 def prune_old_logs(cur):
-    """Delete old rows to prevent database bloat, keeping the newest row for every asset, however old,
-    so an asset whose news fetch keeps failing still shows its last grade."""
+    """Delete old rows to prevent database bloat, keeping for every asset, however old, its newest row (so an asset
+    whose news fetch keeps failing still shows its last result) and its newest row with graded_ok true (so the last
+    real grade survives a model outage, when the newest rows are neutral/50 placeholders)."""
     cur.execute(PRUNE_SQL, (RETENTION,))
     return cur.rowcount
 

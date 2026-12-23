@@ -63,3 +63,23 @@ def test_save_to_db_keeps_last_grade_of_other_assets(db):
     cur.execute("SELECT news_provider, news_url, news_published_at IS NOT NULL, graded_ok, no_news FROM sentiment_logs WHERE asset_symbol='GLD';")
     assert cur.fetchone() == ("Reuters", "https://example.com/a", True, True, False)
     cur.close()
+
+
+def test_prune_keeps_last_real_grade_through_a_model_outage(db):
+    # The model was down for the last 30 minutes: the newest rows are ungraded placeholders.
+    insert(db, "TSLA", 90, "tsla older grade")
+    insert(db, "TSLA", 60, "tsla last real grade")
+    insert(db, "TSLA", 30, "tsla placeholder old", graded_ok=False)
+    insert(db, "TSLA", 15, "tsla placeholder newer", graded_ok=False)
+    insert(db, "TSLA", 12, "tsla placeholder newest", graded_ok=False)
+    insert(db, "NVDA", 40, "nvda never graded", graded_ok=False)
+    insert(db, "NVDA", 20, "nvda never graded, newest", graded_ok=False)
+    cur = db.cursor()
+    deleted = main.prune_old_logs(cur)
+    cur.close()
+    assert deleted == 4
+    assert remaining(db) == [
+        ("NVDA", "nvda never graded, newest"),
+        ("TSLA", "tsla last real grade"),
+        ("TSLA", "tsla placeholder newest"),
+    ]
