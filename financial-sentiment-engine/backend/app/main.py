@@ -462,29 +462,47 @@ class PortfolioValidate(BaseModel):
     purchase_date: str
     purchase_price: Price
 
+def parse_purchase_date(raw: str):
+    import datetime as dt
+    try:
+        return dt.datetime.strptime((raw or "").strip(), "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
 @app.post("/api/portfolio/validate")
 def validate_portfolio_price(item: PortfolioValidate):
-    item.ticker = require_ticker(item.ticker)
+    """Is the price within that day's low and high? The day must be a trading day: the bar Yahoo returns has to be
+    for exactly that date (a weekend or holiday, including today before the market has traded, is refused)."""
+    import datetime as dt
+    ticker = require_ticker(item.ticker)
+    day = parse_purchase_date(item.purchase_date)
+    if day is None:
+        return {"valid": False, "message": "Enter the purchase date as YYYY-MM-DD."}
+    if day > dt.date.today() + dt.timedelta(days=1):  # a day of slack for time zones ahead of the server
+        return {"valid": False, "message": "The purchase date can't be in the future."}
     try:
-        stock = yf.Ticker(item.ticker)
-        import datetime
-        date_obj = datetime.datetime.strptime(item.purchase_date, "%Y-%m-%d")
-        next_day = date_obj + datetime.timedelta(days=1)
-        
-        hist = stock.history(start=date_obj.strftime("%Y-%m-%d"), end=next_day.strftime("%Y-%m-%d"))
-        if hist.empty:
-            return {"valid": False, "message": "No trading data found for this date."}
-            
-        row = hist.iloc[0]
-        low = row['Low']
-        high = row['High']
-        
-        if low <= item.purchase_price <= high:
-            return {"valid": True, "message": "Price is valid for this date."}
-        else:
-            return {"valid": False, "message": f"Price must be between {low:.2f} and {high:.2f} for this date."}
+        # auto_adjust=False: the prices people actually paid, not split/dividend-adjusted ones.
+        hist = yf.Ticker(ticker).history(start=day.isoformat(), end=(day + dt.timedelta(days=1)).isoformat(),
+                                         auto_adjust=False, timeout=15)
     except Exception as e:
-        return {"valid": False, "message": f"Validation error: {str(e)}"}
+        print(f"Price check failed for {ticker} on {day}: {type(e).__name__}: {e}")
+        return {"valid": False, "message": "The price couldn't be checked right now. Try again in a moment."}
+
+    bar = None
+    for ts, row in (hist.iterrows() if hist is not None else []):
+        if getattr(ts, "date", lambda: None)() == day:
+            bar = row
+            break
+    if bar is None:
+        return {"valid": False, "message": f"No trading data found for this date: {day.isoformat()} wasn't a trading day for {ticker}."}
+
+    low, high = finite_or_none(bar.get("Low")), finite_or_none(bar.get("High"))
+    if low is None or high is None:
+        return {"valid": False, "message": "No trading data found for this date."}
+    # Prices are compared at the precision they are shown, so a price typed from the displayed range passes.
+    if round(low, 2) - 1e-9 <= item.purchase_price <= round(high, 2) + 1e-9 or low <= item.purchase_price <= high:
+        return {"valid": True, "message": "Price is valid for this date."}
+    return {"valid": False, "message": f"Price must be between {low:.2f} and {high:.2f} for this date."}
 
 @app.post("/api/portfolio")
 def add_portfolio_item(item: PortfolioAdd, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
@@ -493,8 +511,7 @@ def add_portfolio_item(item: PortfolioAdd, current_user: models.User = Depends(a
     if not validation["valid"]:
         raise HTTPException(status_code=400, detail=validation["message"])
 
-    import datetime
-    date_obj = datetime.datetime.strptime(item.purchase_date, "%Y-%m-%d").date()
+    date_obj = parse_purchase_date(item.purchase_date)
     
     new_item = models.PortfolioItem(
         user_id=current_user.id, 
