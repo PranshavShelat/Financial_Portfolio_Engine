@@ -16,7 +16,6 @@ from pydantic import BaseModel, Field
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from langchain_community.document_loaders import WebBaseLoader
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -320,20 +319,93 @@ def get_suggestions(q: str):
         return []
 
 class SummarizeRequest(BaseModel):
-    url: str
+    url: str = Field(max_length=2048)
+
+class SummarizeError(Exception):
+    def __init__(self, status: int, message: str):
+        self.status, self.message = status, message
+
+SUMMARY_MAX_BYTES = 3_000_000
+SUMMARY_MIN_CHARS = 300
+
+def check_public_url(url: str):
+    """Allow only http(s) URLs whose host resolves to public addresses (no loopback, private, link-local or cloud
+    metadata addresses), so the summarizer can't be used to read internal services."""
+    import ipaddress, socket
+    from urllib.parse import urlsplit
+    parts = urlsplit((url or "").strip())
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise SummarizeError(400, "Only http and https links can be summarized.")
+    try:
+        infos = socket.getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80),
+                                   type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError, ValueError):
+        raise SummarizeError(400, "That link's website couldn't be found.")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if getattr(ip, "ipv4_mapped", None):
+            ip = ip.ipv4_mapped
+        if not ip.is_global or ip.is_multicast:
+            raise SummarizeError(400, "That link points to a private or local address, which can't be summarized.")
+
+def fetch_article_html(url: str) -> str:
+    """GET the page, following up to 3 redirects and checking every hop with check_public_url."""
+    for _ in range(4):
+        check_public_url(url)
+        try:
+            resp = requests.get(url, impersonate="chrome", allow_redirects=False, timeout=15)
+        except Exception as e:
+            print(f"Summarize fetch failed for {url}: {type(e).__name__}: {e}")
+            raise SummarizeError(502, "The article's website didn't answer. Try again later.")
+        if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+            from urllib.parse import urljoin
+            url = urljoin(url, resp.headers["location"])
+            continue
+        if resp.status_code >= 400:
+            raise SummarizeError(502, f"The article's website answered with an error ({resp.status_code}).")
+        return resp.content[:SUMMARY_MAX_BYTES].decode(resp.encoding or "utf-8", errors="replace")
+    raise SummarizeError(502, "The link redirects too many times.")
+
+def extract_article_text(html: str) -> str:
+    """The article body: the <article> element's paragraphs when there is one, else the element holding the most
+    paragraph text. Menus, scripts and page furniture are dropped and whitespace is collapsed."""
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "nav", "header", "footer", "aside", "form", "svg", "button"]):
+        tag.decompose()
+    clean = lambda t: re.sub(r"\s+", " ", t).strip()
+    def para_text(el):
+        return " ".join(clean(p.get_text(" ")) for p in el.find_all("p") if len(clean(p.get_text(" "))) > 30)
+    best = ""
+    for art in soup.find_all("article"):
+        t = para_text(art)
+        if len(t) > len(best):
+            best = t
+    if len(best) < SUMMARY_MIN_CHARS:
+        totals = {}
+        for p in soup.find_all("p"):
+            t = clean(p.get_text(" "))
+            if len(t) > 30 and p.parent is not None:
+                totals.setdefault(id(p.parent), [p.parent, 0])[1] += len(t)
+        if totals:
+            parent = max(totals.values(), key=lambda x: x[1])[0]
+            t = para_text(parent)
+            if len(t) > len(best):
+                best = t
+    return best
 
 @app.post("/api/summarize")
 def summarize_article(req: SummarizeRequest):
     try:
-        loader = WebBaseLoader(req.url)
-        docs = loader.load()
-        if not docs:
-            raise ValueError("Could not extract text from URL.")
-        
-        # Grab first 4000 characters to prevent context window overload
-        article_text = docs[0].page_content[:4000]
-        
-        prompt = f"""
+        article_text = extract_article_text(fetch_article_html(req.url))
+        if len(article_text) < SUMMARY_MIN_CHARS:
+            raise SummarizeError(422, "Couldn't find the article text on that page. It may be behind a paywall or "
+                                      "built with scripts. Open the article to read it.")
+        article_text = article_text[:4000]  # keeps the prompt within the model's context
+    except SummarizeError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+
+    prompt = f"""
         You are a financial analyst. Read the following article text and provide a comprehensive, 3-4 sentence summary of the key takeaways. Focus on what this means for the stock market and investors.
 
         Article Text:
@@ -341,14 +413,15 @@ def summarize_article(req: SummarizeRequest):
         
         Summary:
         """
-        
+    try:
         response = llama_client.chat(model='llama3', messages=[{'role': 'user', 'content': prompt}])
         summary = response['message']['content'].strip()
-        
-        return {"summary": summary}
     except Exception as e:
-        print(f"Summarize Error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to summarize article.")
+        print(f"Summarize Error: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="The summary model (Llama 3) isn't available right now. Try again later.")
+    if not summary:
+        raise HTTPException(status_code=502, detail="The model returned an empty summary. Try again.")
+    return {"summary": summary}
 
 # --- Auth Endpoints ---
 

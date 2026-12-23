@@ -42,7 +42,7 @@ export function SummaryDialog({ headline, onClose }: { headline: Headline | null
         <ErrorState
           variant="inline"
           title="Couldn't summarize this article."
-          description={res.error instanceof ApiError && res.error.kind === "network" ? res.error.message : "The page may be behind a paywall, or the model is offline."}
+          description={res.error instanceof ApiError && (res.error.kind === "network" || res.error.kind === "http") && res.error.message ? res.error.message : "The page may be behind a paywall, or the model is offline."}
           onRetry={res.reload}
           retrying={res.loading}
         />
